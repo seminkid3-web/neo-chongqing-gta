@@ -131,6 +131,7 @@ export function createControls({ onAction, onCameraDrag }) {
   bindTapButton('btn-npc-greet', 'npc:greet');
   bindTapButton('btn-npc-provoke', 'npc:provoke');
   bindTapButton('btn-npc-buy', 'npc:buy');
+  bindTapButton('btn-retry-mission', 'retry_mission');
 
   // Virtual analog joystick
   if (joyZone && joyBase && joyKnob) {
@@ -239,6 +240,7 @@ export function createControls({ onAction, onCameraDrag }) {
     if (code === 'KeyZ') onAction('grenade');
     if (code === 'KeyX') onAction('dodge');
     if (code === 'KeyN') onAction('radio');
+    if (code === 'KeyY') onAction('retry_mission');
     if (code === 'Space') onAction('jump');
     if (code === 'Digit1') onAction('weapon:unarmed');
     if (code === 'Digit2') onAction('weapon:pistol');

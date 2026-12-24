@@ -217,6 +217,15 @@ let jumpRequested = false;
 let hitstopTimer = 0;
 let driftAccum = 0;
 let nearMissCooldown = 0;
+let gunHeatCooldown = 0;
+let pedHitHeatCd = 0;
+let gpsGroup = null;
+let gpsArrowMat = null;
+let gpsRingMat = null;
+
+function isActualPoliceVehicle(v) {
+  return !!(v && v.spec?.isPolice && v.driverType !== 'mission' && !v.isMissionProtected);
+}
 
 // Reusable raycast / aiming vectors (zero GC inside animate!)
 const aimOrigin = new THREE.Vector3();
@@ -264,6 +273,18 @@ async function boot() {
     police = createPoliceSystem(scene, city, sprites, assets, physics);
     missions = createMissionSystem(scene, city, assets, sprites, physics, progression);
     hud = createHUD(city);
+
+    // Lightweight 2-mesh holographic 3D GPS navigation arrow (0 GC!)
+    gpsGroup = new THREE.Group();
+    gpsArrowMat = new THREE.MeshBasicMaterial({ color: 0x00f0ff, transparent: true, opacity: 0.85, depthWrite: false });
+    const arrowMesh = new THREE.Mesh(new THREE.ConeGeometry(0.42, 1.15, 4).rotateX(Math.PI * 0.5), gpsArrowMat);
+    arrowMesh.scale.set(1.0, 0.45, 1.0);
+    arrowMesh.position.y = 0.2;
+    gpsRingMat = new THREE.MeshBasicMaterial({ color: 0x00f0ff, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false });
+    const ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.72, 18).rotateX(-Math.PI * 0.5), gpsRingMat);
+    gpsGroup.add(arrowMesh, ringMesh);
+    gpsGroup.visible = false;
+    scene.add(gpsGroup);
 
     player = createPlayer(scene, assets, physics, -4.5, 22);
     progression.applyToPlayer(player);
@@ -333,6 +354,11 @@ async function boot() {
           const st = audio.cycleRadio();
           hud.setRadioLabel(st);
           hud.showNotification(`📻 ${st}`);
+        } else if (action === 'retry_mission') {
+          if (missions.retryLastMission(vehicles, hud, audio)) {
+            document.getElementById('end-overlay')?.classList.add('hidden');
+            if (gameState !== 'playing') { player.reset(player.x, player.z); gameState = 'playing'; }
+          }
         } else if (action === 'missions') {
           refreshMissionModal();
           document.getElementById('mission-modal')?.classList.toggle('hidden');
@@ -492,6 +518,10 @@ window.__GAME_STATS__ = () => ({
   grenades: player?.grenades ?? 0,
   activeMission: missions?.getActiveId?.() || null,
   completedMissions: progression?.getCompletedCount?.() || 0,
+  unlockedChapters: (progression?.getUnlockedChapterIndex?.(MISSION_CATALOG) ?? 0) + 1,
+  nextMission: missions?.getNextRecommendedMission?.()?.id || null,
+  stars: police?.getStars?.() || 0,
+  heat: Math.round(police?.getHeat?.() || 0),
   streetEvent: !!missions?.getStreetEventObjective?.(),
   fps: Math.round(fps),
 });
@@ -499,22 +529,37 @@ window.__SET_PAUSED__ = (v) => { isPaused = !!v; };
 
 function refreshMissionModal() {
   const listEl = document.getElementById('mission-list');
+  const unlockBtn = document.getElementById('btn-unlock-all');
+  if (unlockBtn && progression) {
+    const free = progression.isFreeUnlockAll();
+    unlockBtn.textContent = free ? '자유 해금 ON' : '순차 해금';
+    unlockBtn.classList.toggle('active', free);
+  }
   if (!listEl || !missions) return;
+  const nextM = missions.getNextRecommendedMission();
   listEl.innerHTML = '';
   for (const m of MISSION_CATALOG) {
     const done = progression?.isMissionCompleted?.(m.id);
+    const unlocked = !progression?.isMissionUnlocked || progression.isMissionUnlocked(m.id, MISSION_CATALOG);
+    const isNext = nextM && nextM.id === m.id;
     const btn = document.createElement('button');
-    btn.className = `mission-item${done ? ' done' : ''}`;
+    btn.className = `mission-item${done ? ' done' : ''}${!unlocked ? ' locked' : ''}${isNext && unlocked ? ' next-up' : ''}`;
     btn.dataset.mission = m.id;
+    btn.disabled = !unlocked;
     btn.innerHTML = `
       <div class="mi-head">
-        <strong><span class="mi-ch">${m.ch}</span>${m.title}${done ? ' ✓' : ''}</strong>
+        <strong><span class="mi-ch">${unlocked ? m.ch : '🔒 ' + m.ch}</span>${m.title}${done ? ' ✓' : isNext ? ' · 추천' : ''}</strong>
         <span class="mi-pay">+¥${m.reward.toLocaleString()}</span>
       </div>
       <p>${m.desc}</p>
-      <div class="mi-meta">${m.district} · +${m.xp} XP</div>
+      <div class="mi-meta">${m.act} · ${m.district} · +${m.xp} XP</div>
+      <div class="mi-bonus">${m.bonusRewardText || ''}</div>
     `;
     btn.addEventListener('click', () => {
+      if (!unlocked) {
+        hud.showNotification('이전 챕터를 먼저 완료하거나 상단 자유 해금을 켜세요');
+        return;
+      }
       audio.unlock();
       missions.startMission(m.id, vehicles, hud, audio);
       document.getElementById('mission-modal')?.classList.add('hidden');
@@ -602,10 +647,10 @@ function handleInteractOrVehicle() {
   const near = findNearestVehicle(5.8);
   if (!near) return;
   if (near.driverType === 'civilian' || near.driverType === 'police') {
-    const wasPolice = near.driverType === 'police' || near.spec.isPolice;
+    const wasPolice = near.driverType === 'police' || isActualPoliceVehicle(near);
     const tough = !wasPolice && Math.random() < 0.35;
     peds.push(spawnFleeingPed(scene, assets, near.x + Math.cos(near.heading) * 2.4, near.z - Math.sin(near.heading) * 2.4, Math.cos(near.heading), -Math.sin(near.heading), tough));
-    police.addHeat(wasPolice ? 110 : 48);
+    police.addHeat(wasPolice ? 140 : (missions.isActive() ? 22 : 46));
     player.cash += wasPolice ? 0 : 120;
     hud.showNotification(wasPolice ? '공안 차량 탈취! 수배 +2★' : tough ? '차량 탈취! 격분한 운전자가 반격합니다!' : '차량 탈취! 수배 +1★');
   }
@@ -824,11 +869,13 @@ function handleFire() {
   audio.playGunshot(spec.id);
   effects.spawnMuzzleFlash(muzzlePos.x, muzzlePos.y, muzzlePos.z, spec.muzzleColor, spec.id === 'shotgun' || spec.id === 'railgun' ? 1.35 : 0.9);
   effects.addShake(spec.recoilKick * 0.16);
-  panicNearbyPedestrians(peds, player.x, player.z, 32);
+  panicNearbyPedestrians(peds, player.x, player.z, 30, missions.isActive() || !!missions.getStreetEventObjective());
 
   let anyHit = false;
   let anyKill = false;
   let anyHeadshot = false;
+  let maxShotHeat = 0;
+  let maxNonLethalHeat = 0;
   const fx = Math.sin(player.heading), fz = Math.cos(player.heading);
   const baseDmg = spec.damage * (player.damageMult || 1);
 
@@ -846,12 +893,13 @@ function handleFire() {
       if (isCrit) anyHeadshot = true;
       hud.spawnWorldPopup(h.x, h.y + 0.35, h.z, isCrit ? `CRIT -${dmg}` : `-${dmg}`, isCrit ? 'crit' : 'hit');
       if (police.hitFootCop(h.idx, dmg, fx, fz, effects)) {
-        anyKill = true; police.addHeat(42);
+        anyKill = true;
+        maxShotHeat = Math.max(maxShotHeat, 34);
         const aw = progression.award(isCrit ? '헤드샷!' : '공안 제압', isCrit ? 220 : 140, isCrit ? 60 : 38, { player, hud, audio });
         progression.addOverdrive(isCrit ? 20 : 12);
         hud.spawnWorldPopup(h.x, h.y + 0.72, h.z, `+¥${aw.cashGain}`, 'kill');
       } else {
-        police.addHeat(14);
+        maxNonLethalHeat = Math.max(maxNonLethalHeat, 10);
       }
     } else if (h.kind === 'rogue') {
       anyHit = true;
@@ -869,7 +917,8 @@ function handleFire() {
       anyHit = true;
       hud.spawnWorldPopup(h.x, h.y + 0.4, h.z, `-${dmg}`, 'hit');
       if (police.hitDrone(h.idx, dmg, effects)) {
-        anyKill = true; audio.playExplosion(); police.addHeat(55);
+        anyKill = true; audio.playExplosion();
+        maxShotHeat = Math.max(maxShotHeat, 42);
         const aw = progression.award('드론 격추', 500, 90, { player, hud, audio });
         progression.addOverdrive(18);
         hud.spawnWorldPopup(h.x, h.y + 0.9, h.z, `+¥${aw.cashGain}`, 'kill');
@@ -878,9 +927,10 @@ function handleFire() {
       anyHit = true;
       if (isCrit) anyHeadshot = true;
       if (damagePedestrian(h.obj, dmg, fx, fz, effects)) {
-        anyKill = true; police.addHeat(38);
+        anyKill = true;
+        maxShotHeat = Math.max(maxShotHeat, missions.isActive() ? 18 : 34);
       } else {
-        police.addHeat(16);
+        maxNonLethalHeat = Math.max(maxNonLethalHeat, 10);
       }
     } else if (h.kind === 'vehicle') {
       anyHit = true;
@@ -888,7 +938,10 @@ function handleFire() {
       h.obj.hp -= vDmg;
       effects.spawnHitImpact(h.x, h.y, h.z, false);
       hud.spawnWorldPopup(h.x, h.y + 0.5, h.z, `-${vDmg}`, 'hit');
-      police.addHeat(h.obj.spec.isPolice ? 26 : 12);
+      if (h.obj.driverType !== 'mission' && !h.obj.isMissionProtected) {
+        if (isActualPoliceVehicle(h.obj)) maxNonLethalHeat = Math.max(maxNonLethalHeat, 18);
+        else if (h.obj.driverType === 'civilian') maxNonLethalHeat = Math.max(maxNonLethalHeat, 6);
+      }
     } else if (h.kind === 'prop') {
       anyHit = true;
       const d = h.obj;
@@ -900,7 +953,7 @@ function handleFire() {
           d.mesh.visible = false;
           effects.spawnExplosion(d.x, 0.8, d.z);
           audio.playExplosion();
-          police.addHeat(24);
+          if (!missions.isActive()) maxNonLethalHeat = Math.max(maxNonLethalHeat, 14);
           applyExplosionDamage(d.x, d.z, 8.0, 95);
           anyKill = true;
         } else {
@@ -910,6 +963,14 @@ function handleFire() {
     } else if (h.kind === 'building' || h.kind === 'ground') {
       effects.spawnSparks(h.x, h.y, h.z, 5);
     }
+  }
+
+  // Apply heat ONCE per shot (fixes shotgun 6x pellet spam bug!)
+  if (maxShotHeat > 0) {
+    police.addHeat(maxShotHeat);
+  } else if (maxNonLethalHeat > 0 && gunHeatCooldown <= 0) {
+    police.addHeat(maxNonLethalHeat);
+    gunHeatCooldown = 0.55;
   }
 
   if (anyHit) {
@@ -1033,12 +1094,14 @@ function handleDriveByFire() {
       effects.spawnSparks(best.x, best.y, best.z, 6);
     } else if (kind === 'drone') {
       if (police.hitDrone(idx, dmg, effects)) { audio.playExplosion(); progression.award('드론 격추', 500, 90, { player, hud, audio }); }
+      if (gunHeatCooldown <= 0) { police.addHeat(10); gunHeatCooldown = 0.55; }
     } else if (kind === 'cop') {
       police.hitFootCop(idx, dmg, best.x - ox, best.z - oz, effects);
+      if (gunHeatCooldown <= 0) { police.addHeat(10); gunHeatCooldown = 0.55; }
     } else if (kind === 'vehicle') {
       vehicles[idx].hp -= dmg * 0.9; effects.spawnSparks(best.x, best.y, best.z, 6);
+      if (isActualPoliceVehicle(vehicles[idx]) && gunHeatCooldown <= 0) { police.addHeat(10); gunHeatCooldown = 0.55; }
     }
-    police.addHeat(12);
   } else {
     effects.spawnTracer(ox, oy, oz, ox + Math.sin(v.heading) * 32, oy, oz + Math.cos(v.heading) * 32, 0xffd166);
   }
@@ -1110,6 +1173,11 @@ document.getElementById('btn-respawn')?.addEventListener('click', respawnAtPlaza
 document.getElementById('btn-cancel-mission')?.addEventListener('click', () => {
   missions.cancelMission(vehicles, hud);
   document.getElementById('mission-modal').classList.add('hidden');
+});
+document.getElementById('btn-unlock-all')?.addEventListener('click', () => {
+  const free = progression.toggleFreeUnlock();
+  refreshMissionModal();
+  hud.showNotification(free ? '자유 해금 ON: 모든 챕터를 바로 선택할 수 있습니다' : '스토리 순차 해금 모드로 전환되었습니다');
 });
 
 // Cyber Armory & Cyberware Shop Purchases
@@ -1308,8 +1376,14 @@ function animate(now) {
 
     if (garageCooldown > 0) garageCooldown -= dt;
     if (nearMissCooldown > 0) nearMissCooldown -= dt;
+    if (gunHeatCooldown > 0) gunHeatCooldown = Math.max(0, gunHeatCooldown - dt);
+    if (pedHitHeatCd > 0) pedHitHeatCd = Math.max(0, pedHitHeatCd - dt);
 
     if (player.vehicle) {
+      player.timeSinceHit = (player.timeSinceHit ?? 10) + dt;
+      if (player.timeSinceHit > 6.5 && player.hp > 0 && player.hp < player.maxHp * 0.55) {
+        player.hp = Math.min(player.maxHp * 0.55, player.hp + 7.5 * dt);
+      }
       effects.updateAimLaser(false);
       const v = player.vehicle;
       const vInput = controls.getVehicleInput();
@@ -1427,11 +1501,11 @@ function animate(now) {
         audio.playCrash(Math.min(2, severity / 16));
         effects.addShake(Math.min(0.8, severity * 0.03));
         const other = a === player.vehicle ? b : a;
-        if (other.spec.isPolice) police.addHeat(45);
-        else if (severity > 12) police.addHeat(16);
+        if (isActualPoliceVehicle(other) && severity > 11) police.addHeat(26);
+        else if (other.driverType === 'civilian' && severity > 18 && !missions.isActive()) police.addHeat(10);
         if (other.driverType === 'civilian') other.panicTimer = 8;
       }
-    });
+    }, worldDt);
 
     for (const v of vehicles) {
       if (!v.destroyed && v.hp <= 0) {
@@ -1439,8 +1513,8 @@ function animate(now) {
         v.repaint(0x161616);
         effects.spawnExplosion(v.x, v.y + 0.8, v.z);
         audio.playExplosion();
-        if (v.spec.isPolice) {
-          police.addHeat(85);
+        if (isActualPoliceVehicle(v)) {
+          police.addHeat(65);
           progression.award('공안차 파괴', 350, 75, { player, hud, audio });
           hud.showNotification('공안 차량 파괴! +¥350');
         }
@@ -1457,7 +1531,14 @@ function animate(now) {
     updatePedestrians(
       peds, worldDt, time, player, vehicles, city, scene, police, effects, audio,
       (_ped, veh) => {
-        if (veh.driverType === 'player') { police.addHeat(38); player.cash += 40; effects.addShake(0.18); }
+        if (veh.driverType === 'player') {
+          if (pedHitHeatCd <= 0) {
+            police.addHeat(missions.isActive() ? 16 : 28);
+            pedHitHeatCd = 1.4;
+          }
+          player.cash += 40;
+          effects.addShake(0.18);
+        }
       },
       onPlayerShot
     );
@@ -1476,7 +1557,7 @@ function animate(now) {
       },
       (gx, _gy, gz) => {
         audio.playExplosion();
-        police.addHeat(28);
+        if (!missions.isActive()) police.addHeat(18);
         applyExplosionDamage(gx, gz, 9.5, 135);
       }
     );
@@ -1583,6 +1664,47 @@ function animate(now) {
     sunLight.target.position.set(player.x, 0, player.z);
     sunLight.target.updateMatrixWorld();
 
+    const activeObj = missions.getActiveObjective(player.x, player.z);
+    const streetEvObj = missions.getStreetEventObjective();
+    const nextMission = missions.getNextRecommendedMission();
+    const retryMissionId = missions.getRetryMissionId();
+
+    // Update 3D Holographic GPS Arrow near player/vehicle
+    if (gpsGroup) {
+      let gtx = null, gtz = null, gCol = 0x00f0ff;
+      if (activeObj) {
+        gtx = activeObj.x; gtz = activeObj.z; gCol = 0xffd166;
+      } else if (streetEvObj && Math.hypot(streetEvObj.x - player.x, streetEvObj.z - player.z) < 130) {
+        gtx = streetEvObj.x; gtz = streetEvObj.z; gCol = 0xff9f1c;
+      } else if (police.getStars() >= 2) {
+        gtx = city.garagePos.x; gtz = city.garagePos.z; gCol = 0x00ffaa;
+      } else if (nextMission) {
+        gtx = nextMission.startX; gtz = nextMission.startZ; gCol = 0x00f0ff;
+      }
+
+      if (gtx !== null && gtz !== null) {
+        const dx = gtx - player.x;
+        const dz = gtz - player.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 10) {
+          const offset = player.vehicle ? 4.4 : 3.2;
+          gpsGroup.position.set(
+            player.x + (dx / d) * offset,
+            player.y + 0.34 + Math.sin(time * 5.2) * 0.08,
+            player.z + (dz / d) * offset
+          );
+          gpsGroup.rotation.y = Math.atan2(dx, dz);
+          gpsArrowMat.color.setHex(gCol);
+          gpsRingMat.color.setHex(gCol);
+          gpsGroup.visible = true;
+        } else {
+          gpsGroup.visible = false;
+        }
+      } else {
+        gpsGroup.visible = false;
+      }
+    }
+
     const aimLocked = !player.vehicle && currentAimHit && ['cop', 'rogue', 'drone', 'ped', 'vehicle', 'prop'].includes(currentAimHit.kind);
     const nearbyNpc = !player.vehicle ? findNearestNpc(4.2) : null;
     const nearMissionTrigger = !player.vehicle ? missions.getNearbyMissionTrigger(player.x, player.z) : null;
@@ -1595,14 +1717,16 @@ function animate(now) {
       getDistrictName(player.x, player.z),
       fps,
       aimLocked,
-      missions.getActiveObjective(player.x, player.z),
+      activeObj,
       missions.getBossInfo(),
       missions.getStreetMarkers(),
-      missions.getStreetEventObjective(),
+      streetEvObj,
       missions.getRogues(),
       camera,
       peds,
-      progression
+      progression,
+      nextMission,
+      retryMissionId
     );
 
     skyDome.update(time, camera.position);

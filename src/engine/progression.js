@@ -247,6 +247,56 @@ export function createProgressionSystem() {
     return true;
   }
 
+  let freeUnlockAll = false;
+
+  function grantFreeUpgrade(kind, player, hud) {
+    if (kind === 'kevlar' && upgrades.kevlarLv < 3) {
+      upgrades.kevlarLv++;
+      applyStatsToPlayer(player, false);
+      player.hp = player.maxHp;
+      player.armor = player.maxArmor;
+      save(player);
+      hud?.showNotification?.(`마일스톤 보상: 피하 장갑 Lv.${upgrades.kevlarLv}!`);
+      return true;
+    }
+    if (kind === 'firepower' && upgrades.firepowerLv < 3) {
+      upgrades.firepowerLv++;
+      applyStatsToPlayer(player, false);
+      save(player);
+      hud?.showNotification?.(`마일스톤 보상: 화력·장전 오버클럭 Lv.${upgrades.firepowerLv}!`);
+      return true;
+    }
+    if (kind === 'overdrive' && upgrades.overdriveLv < 3) {
+      upgrades.overdriveLv++;
+      overdriveEnergy = 100;
+      save(player);
+      hud?.showNotification?.(`마일스톤 보상: 산데비스탄 코어 Lv.${upgrades.overdriveLv}!`);
+      return true;
+    }
+    return false;
+  }
+
+  function getUnlockedChapterIndex(catalog) {
+    if (!catalog || !catalog.length) return 0;
+    let highest = -1;
+    for (let i = 0; i < catalog.length; i++) {
+      if (completedMissions.has(catalog[i].id)) highest = i;
+    }
+    return Math.min(catalog.length - 1, highest + 1);
+  }
+
+  function isMissionUnlocked(id, catalog) {
+    if (freeUnlockAll || completedMissions.has(id)) return true;
+    const idx = catalog ? catalog.findIndex((m) => m.id === id) : -1;
+    if (idx < 0) return false;
+    return idx <= getUnlockedChapterIndex(catalog);
+  }
+
+  function toggleFreeUnlock() {
+    freeUnlockAll = !freeUnlockAll;
+    return freeUnlockAll;
+  }
+
   return {
     applyToPlayer: (player) => applyStatsToPlayer(player, true),
     save,
@@ -268,6 +318,11 @@ export function createProgressionSystem() {
     getUpgrades: () => ({ ...upgrades }),
     getUpgradePrice,
     upgradeItem,
+    grantFreeUpgrade,
+    getUnlockedChapterIndex,
+    isMissionUnlocked,
+    toggleFreeUnlock,
+    isFreeUnlockAll: () => freeUnlockAll,
     markMissionCompleted: (id) => completedMissions.add(id),
     isMissionCompleted: (id) => completedMissions.has(id),
     getCompletedCount: () => completedMissions.size,

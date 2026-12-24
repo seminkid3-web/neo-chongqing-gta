@@ -57,6 +57,7 @@ export function createHUD(city) {
   const elStamp = document.getElementById('mission-stamp');
   const elStampTitle = document.getElementById('stamp-title');
   const elStampSub = document.getElementById('stamp-sub');
+  const elBtnRetry = document.getElementById('btn-retry-mission');
 
   const elNpcBar = document.getElementById('npc-interact-bar');
   const elNpcName = document.getElementById('npc-target-name');
@@ -398,7 +399,7 @@ export function createHUD(city) {
     rctx.stroke();
   }
 
-  function update(dt, time, player, vehicles, police, nearbyVehicle, nearArmory, nearbyNpc, nearMissionTrigger, district, fps, aimLocked, missionObj, bossInfo, streetMarkers, streetEventObj, rogues, camera, peds, progression) {
+  function update(dt, time, player, vehicles, police, nearbyVehicle, nearArmory, nearbyNpc, nearMissionTrigger, district, fps, aimLocked, missionObj, bossInfo, streetMarkers, streetEventObj, rogues, camera, peds, progression, nextMission = null, retryMissionId = null) {
     if (elCash) elCash.textContent = `¥${player.cash.toLocaleString()}`;
     if (elHpFill) elHpFill.style.width = `${Math.max(0, (player.hp / player.maxHp) * 100)}%`;
     if (elArmorFill) elArmorFill.style.width = `${Math.max(0, (player.armor / player.maxArmor) * 100)}%`;
@@ -426,6 +427,7 @@ export function createHUD(city) {
     }
 
     if (elBtnGren) elBtnGren.textContent = `폭탄 ${player.grenades ?? 0}`;
+    if (elBtnRetry) elBtnRetry.classList.toggle('hidden', !retryMissionId);
 
     if (hitmarkerTimer > 0) {
       hitmarkerTimer -= dt;
@@ -477,14 +479,27 @@ export function createHUD(city) {
     }
 
     if (elMissionBanner) {
-      const bannerObj = missionObj || streetEventObj;
-      elMissionBanner.classList.toggle('hidden', !bannerObj);
+      const px = player.vehicle ? player.vehicle.x : player.x;
+      const pz = player.vehicle ? player.vehicle.z : player.z;
+      const starsNow = police.getStars();
+      const showEvadeGuide = !missionObj && starsNow >= 2;
+      const showNextGuide = !missionObj && !streetEventObj && !showEvadeGuide && !!nextMission;
+      const showBanner = !!missionObj || !!streetEventObj || showEvadeGuide || showNextGuide;
+      elMissionBanner.classList.toggle('hidden', !showBanner);
       if (missionObj) {
         if (elMissionTitle) elMissionTitle.textContent = missionObj.title;
         if (elMissionDetail) elMissionDetail.textContent = `${missionObj.detail} · ${missionObj.dist}m`;
       } else if (streetEventObj) {
         if (elMissionTitle) elMissionTitle.textContent = streetEventObj.title;
         if (elMissionDetail) elMissionDetail.textContent = `남은 시간 ${streetEventObj.timer}초`;
+      } else if (showEvadeGuide) {
+        const gDist = Math.round(Math.hypot(city.garagePos.x - px, city.garagePos.z - pz));
+        if (elMissionTitle) elMissionTitle.textContent = '수배 추격 회피';
+        if (elMissionDetail) elMissionDetail.textContent = `시야 이탈 또는 개조소(賽博改裝) 진입 · ${gDist}m`;
+      } else if (showNextGuide) {
+        const mDist = Math.round(Math.hypot(nextMission.startX - px, nextMission.startZ - pz));
+        if (elMissionTitle) elMissionTitle.textContent = `다음 메인 의뢰 · ${nextMission.ch}`;
+        if (elMissionDetail) elMissionDetail.textContent = `${nextMission.title} · ${mDist}m`;
       }
     }
 

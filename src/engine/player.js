@@ -436,6 +436,7 @@ export function createPlayer(scene, assets, physics, startX = -4.5, startZ = 22)
     damage(amount) {
       if (this.invulnTimer > 0) return;
       this.hitFlinch = 1.0;
+      this.timeSinceHit = 0;
       if (this.armor > 0) {
         const absorb = Math.min(this.armor, amount * 0.65);
         this.armor -= absorb;
@@ -449,6 +450,7 @@ export function createPlayer(scene, assets, physics, startX = -4.5, startZ = 22)
       this.heading = Math.PI;
       this.hp = this.maxHp;
       this.armor = 60;
+      this.timeSinceHit = 10;
       this.vehicle = null;
       this.invulnTimer = 1.5;
       this.reloadTimer = 0;
@@ -458,6 +460,7 @@ export function createPlayer(scene, assets, physics, startX = -4.5, startZ = 22)
       if (this.charHandle) this.charHandle.body.setTranslation({ x, y: 0.9, z }, true);
       char.root.position.set(x, 0, z);
     },
+    timeSinceHit: 10,
   };
 
   weaponRigs.pistol.group.visible = true;
@@ -465,6 +468,10 @@ export function createPlayer(scene, assets, physics, startX = -4.5, startZ = 22)
 }
 
 export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYaw, camPitch, aimWorldPoint, city, physics) {
+  player.timeSinceHit = (player.timeSinceHit ?? 10) + dt;
+  if (player.timeSinceHit > 6.5 && player.hp > 0 && player.hp < player.maxHp * 0.55) {
+    player.hp = Math.min(player.maxHp * 0.55, player.hp + 7.5 * dt);
+  }
   if (player.invulnTimer > 0) player.invulnTimer -= dt;
   if (player.shootCooldown > 0) player.shootCooldown -= dt;
   if (player.aimHoldTimer > 0) player.aimHoldTimer -= dt;
@@ -740,7 +747,9 @@ export function spawnFleeingPed(scene, assets, x, z, awayX, awayZ, tough = false
   };
 }
 
-export function panicNearbyPedestrians(peds, ox, oz, radius = 36) {
+let witnessReportCooldown = 0;
+
+export function panicNearbyPedestrians(peds, ox, oz, radius = 30, suppressWitness = false) {
   const rSq = radius * radius;
   let witnessAssigned = false;
   for (const p of peds) {
@@ -755,12 +764,13 @@ export function panicNearbyPedestrians(peds, ox, oz, radius = 36) {
         p.state = 'fight';
         p.speechText = TRIAD_TAUNTS[Math.floor(Math.random() * TRIAD_TAUNTS.length)];
         p.speechTimer = 3.0;
-      } else if (!witnessAssigned && d > 12 && d < 28 && !p.reportedPolice) {
+      } else if (!suppressWitness && witnessReportCooldown <= 0 && !witnessAssigned && d > 10 && d < 28 && !p.reportedPolice) {
         witnessAssigned = true;
+        witnessReportCooldown = 20.0;
         p.state = 'call_police';
-        p.stateTimer = 3.2;
-        p.speechText = CALL_LINES[Math.floor(Math.random() * CALL_LINES.length)];
-        p.speechTimer = 3.2;
+        p.stateTimer = 4.8;
+        p.speechText = '📞 공안 신고 중! (제지 가능)';
+        p.speechTimer = 4.8;
       } else if (d < 12 && Math.random() < 0.45) {
         p.state = 'cower';
         p.stateTimer = 5.0;
@@ -859,6 +869,14 @@ export function interactWithNpc(ped, action, player, police, effects, audio, hud
       ped.speechText = TRIAD_TAUNTS[Math.floor(Math.random() * TRIAD_TAUNTS.length)];
       ped.speechTimer = 3.0;
       hud.showNotification('구룡 갱단원이 적대적으로 변했습니다!');
+    } else if (ped.state === 'call_police') {
+      ped.reportedPolice = true;
+      ped.state = 'flee';
+      ped.fleeTimer = 7.0;
+      ped.dirX = -ped.dirX; ped.dirZ = -ped.dirZ;
+      ped.speechText = '아, 알겠어요! 신고 안 할게요!';
+      ped.speechTimer = 2.6;
+      hud.showNotification('목격자 신고 저지 성공!');
     } else {
       const loot = 90 + Math.floor(Math.random() * 110);
       effects.spawnPickup('cash', ped.x, SIDEWALK_HEIGHT, ped.z, loot);
@@ -867,13 +885,14 @@ export function interactWithNpc(ped, action, player, police, effects, audio, hud
       ped.dirX = -ped.dirX; ped.dirZ = -ped.dirZ;
       ped.speechText = '돈 줄게요! 제발 살려주세요!';
       ped.speechTimer = 3.0;
-      police.addHeat(22);
+      police.addHeat(16);
       hud.showNotification(`시민 협박 성공! 현금 ¥${loot} 드랍`);
     }
   }
 }
 
 export function updatePedestrians(peds, dt, time, player, vehicles, city, scene, police, effects, audio, onPedHit, onPlayerHit) {
+  if (witnessReportCooldown > 0) witnessReportCooldown = Math.max(0, witnessReportCooldown - dt);
   const px = player.vehicle ? player.vehicle.x : player.x;
   const pz = player.vehicle ? player.vehicle.z : player.z;
 
@@ -941,7 +960,7 @@ export function updatePedestrians(peds, dt, time, player, vehicles, city, scene,
       p.stateTimer -= dt;
       if (p.stateTimer <= 0) {
         p.reportedPolice = true;
-        if (police) police.addHeat(38);
+        if (police) police.addHeat(24);
         p.state = 'flee';
         p.fleeTimer = 6.0;
         p.speechText = '신고 완료! 공안 온다!';

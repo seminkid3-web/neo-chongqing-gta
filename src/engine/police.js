@@ -25,6 +25,9 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
   let bustProgress = 0;
   let spawnCooldown = 0;
   let footSpawnCooldown = 0;
+  let dispatchGrace = 0;
+  let heatIdleTimer = 0;
+  let droneRespawnCooldown = 0;
   let roadblocks = [];
   let drones = [];
   let footCops = [];
@@ -35,20 +38,26 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
   scene.add(sirenLightRed, sirenLightBlue);
 
   function calcStars(h) {
-    if (h >= 400) return 5;
-    if (h >= 285) return 4;
-    if (h >= 180) return 3;
-    if (h >= 90) return 2;
-    if (h >= 25) return 1;
+    if (h >= 560) return 5;
+    if (h >= 400) return 4;
+    if (h >= 260) return 3;
+    if (h >= 135) return 2;
+    if (h >= 45) return 1;
     return 0;
   }
 
   function addHeat(amount) {
-    heat = Math.min(500, heat + amount);
+    if (amount <= 0) return;
+    heat = Math.min(660, heat + amount);
+    heatIdleTimer = 0;
     const next = calcStars(heat);
-    if (next > stars) stars = next;
-    evasionProgress = 0;
-    isSeen = true;
+    if (next > stars) {
+      stars = next;
+      evasionProgress = 0;
+      dispatchGrace = 3.2;
+    } else if (isSeen) {
+      evasionProgress = Math.max(0, evasionProgress - 0.25);
+    }
   }
 
   function clearFootCops() {
@@ -62,13 +71,27 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
     isSeen = false;
     evasionProgress = 0;
     bustProgress = 0;
+    dispatchGrace = 0;
+    heatIdleTimer = 0;
+    droneRespawnCooldown = 0;
     clearDrones();
     clearRoadblocks();
     clearFootCops();
-    for (const pv of policeVehicles) {
+    for (let i = policeVehicles.length - 1; i >= 0; i--) {
+      const pv = policeVehicles[i];
       pv.sirenActive = false;
-      if (pv.driverType !== 'player') pv.driverType = 'none';
-      void vehicles;
+      if (pv.driverType !== 'player') {
+        pv.driverType = 'none';
+        if (vehicles) {
+          const idx = vehicles.indexOf(pv);
+          if (idx >= 0) {
+            scene.remove(pv.mesh);
+            if (physics?.removeVehicleBody && pv.phys) physics.removeVehicleBody(pv.phys);
+            vehicles.splice(idx, 1);
+            policeVehicles.splice(i, 1);
+          }
+        }
+      }
     }
   }
 
@@ -259,29 +282,36 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
       if (pv.destroyed || pv.driverType === 'player') policeVehicles.splice(i, 1);
     }
 
+    heatIdleTimer += dt;
+    if (dispatchGrace > 0) dispatchGrace = Math.max(0, dispatchGrace - dt);
+    if (droneRespawnCooldown > 0) droneRespawnCooldown = Math.max(0, droneRespawnCooldown - dt);
+
     if (stars === 0) {
+      if (heat > 0 && heatIdleTimer > 3.0) {
+        heat = Math.max(0, heat - dt * 7.5);
+      }
       evasionProgress = 0;
       bustProgress = 0;
       isSeen = false;
       return;
     }
 
-    const desiredCars = [0, 2, 3, 4, 5, 5][stars];
+    const desiredCars = [0, 1, 2, 3, 4, 4][stars];
     const desiredSwat = stars >= 5 ? 2 : stars >= 4 ? 1 : 0;
     const desiredDrones = stars >= 5 ? 2 : stars >= 3 ? 1 : 0;
-    const desiredFootCops = player.vehicle ? Math.min(2, stars) : [0, 2, 3, 4, 5, 5][stars];
+    const desiredFootCops = player.vehicle ? (stars >= 3 ? 2 : stars >= 2 ? 1 : 0) : [0, 1, 2, 3, 4, 4][stars];
 
     spawnCooldown -= dt;
     if (spawnCooldown <= 0) {
       const activeSwat = policeVehicles.filter((p) => p.typeId === 'swat').length;
       if (policeVehicles.length < desiredCars) {
         spawnPoliceUnit(vehicles, { x: px, z: pz }, activeSwat < desiredSwat);
-        spawnCooldown = 2.8;
+        spawnCooldown = stars === 1 ? 4.5 : 3.2;
       } else if (stars >= 3 && roadblocks.length < 2) {
         spawnRoadblock(px, pz, pHeading);
-        spawnCooldown = 6.0;
+        spawnCooldown = 6.5;
       } else {
-        spawnCooldown = 1.5;
+        spawnCooldown = 1.6;
       }
     }
 
@@ -301,12 +331,12 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
       }
       if (sx !== null) {
         footCops.push(createFootCop(sx, sz, stars >= 4 && Math.random() < 0.5));
-        footSpawnCooldown = 3.2;
+        footSpawnCooldown = stars === 1 ? 5.0 : 3.6;
       }
     }
 
-    while (drones.length < desiredDrones) {
-      drones.push(createDrone(px + (Math.random() - 0.5) * 40, pz + (Math.random() - 0.5) * 40));
+    while (drones.length < desiredDrones && droneRespawnCooldown <= 0) {
+      drones.push(createDrone(px + (Math.random() - 0.5) * 44, pz + (Math.random() - 0.5) * 44));
     }
 
     let seenNow = false;
@@ -319,6 +349,7 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
       if (dist > 175) {
         pv.sirenActive = false;
         scene.remove(pv.mesh);
+        if (physics?.removeVehicleBody && pv.phys) physics.removeVehicleBody(pv.phys);
         const vIdx = vehicles.indexOf(pv);
         if (vIdx >= 0) vehicles.splice(vIdx, 1);
         policeVehicles.splice(i, 1);
@@ -326,7 +357,7 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
         continue;
       }
 
-      if (dist < 62) seenNow = true;
+      if (dist < 48) seenNow = true;
 
       // When player is on foot, police cars stop ~16m out to form a tactical perimeter instead of endlessly ramming!
       const stopForShootout = !player.vehicle && dist < 16;
@@ -343,7 +374,7 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
       const aiInput = stopForShootout
         ? { throttle: 0, brake: 0.9, steer, drift: false, boost: false }
         : {
-            throttle: Math.abs(diff) > 1.8 && dist < 14 ? 0.25 : 0.92 + stars * 0.04,
+            throttle: Math.abs(diff) > 1.8 && dist < 14 ? 0.25 : 0.9 + stars * 0.04,
             brake: Math.abs(diff) > 2.0 && pv.speed > 10 ? 0.75 : 0,
             steer,
             drift: Math.abs(diff) > 1.2 && pv.speed > 16,
@@ -361,7 +392,7 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
         const fall = c.deadBlend * c.deadBlend;
         c.mesh.rotation.x = THREE.MathUtils.lerp(0, Math.PI * 0.47, fall);
         c.mesh.position.y = THREE.MathUtils.lerp(c.mesh.position.y, 0.24, Math.min(1, dt * 8));
-        applyCombatBonePose(c.bones, { deadBlend: c.deadBlend });
+        applyCombatBonePose(c.bones, { collapseProgress: c.deadBlend });
         if (c.deadTimer <= 0) {
           scene.remove(c.mesh);
           footCops.splice(i, 1);
@@ -381,18 +412,17 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
         footCops.splice(i, 1);
         continue;
       }
-      if (dist < 52) seenNow = true;
+      if (dist < 38) seenNow = true;
 
       c.heading = Math.atan2(dx, dz);
       const inFireRange = dist < 34;
 
       if (dist > 17) {
-        const spd = 6.2;
+        const spd = stars === 1 ? 5.2 : 6.1;
         c.x += (dx / dist) * spd * dt;
         c.z += (dz / dist) * spd * dt;
         c.setAnim('run', 1.05);
       } else if (dist > 10) {
-        // Tactical strafe while firing
         const sx = (-dz / dist) * c.strafeSign * 2.1;
         const sz = (dx / dist) * c.strafeSign * 2.1;
         c.x += sx * dt;
@@ -437,36 +467,45 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
         c.weaponRig.group.lookAt(_copAim);
       }
 
-      // Fire visible red bursts with fair spread
+      // Fire visible red bursts with fair escalating spread
       if (inFireRange) {
         c.shootTimer -= dt;
         if (c.shootTimer <= 0) {
-          c.shootTimer = (c.isSwatOfficer ? 1.15 : 1.55) + Math.random() * 0.7;
+          c.shootTimer = (stars === 1 ? 2.1 : c.isSwatOfficer ? 1.2 : 1.55) + Math.random() * 0.9;
           c.recoil = 1.0;
           c.mesh.updateMatrixWorld(true);
           c.weaponRig.muzzleTip.getWorldPosition(_copMuzzle);
           const spread = (Math.random() - 0.5) * 2.2;
-          const hitChance = player.vehicle ? 0.25 : Math.max(0.22, 0.55 - pSpeed * 0.03);
+          const baseHit = stars === 1 ? 0.24 : Math.min(0.5, 0.28 + stars * 0.04);
+          const hitChance = player.vehicle ? Math.min(0.24, baseHit * 0.65) : Math.max(0.18, baseHit - pSpeed * 0.025);
           const didHit = Math.random() < hitChance;
           const tx = px + (didHit ? 0 : spread);
           const tz = pz + (didHit ? 0 : (Math.random() - 0.5) * 2.2);
           effects.spawnMuzzleFlash(_copMuzzle.x, _copMuzzle.y, _copMuzzle.z, 0xff4d6d, 0.75);
           effects.spawnTracer(_copMuzzle.x, _copMuzzle.y, _copMuzzle.z, tx, py, tz, 0xff2e4c);
           if (audio) audio.playGunshot('smg');
-          if (didHit && onShotHit) onShotHit(c.isSwatOfficer ? 9 : 6);
+          if (didHit && onShotHit) onShotHit(c.isSwatOfficer ? 8 : stars === 1 ? 4 : 6);
         }
       }
     }
 
-    // Update Overhead Searchlight Drones
+    // Update Escapable Speed-Capped Searchlight Drones
     for (let i = drones.length - 1; i >= 0; i--) {
       const dr = drones[i];
       dr.orbitAngle += dt * (0.55 + i * 0.2);
       const orbitR = 14 + i * 6;
       const tx = px + Math.cos(dr.orbitAngle) * orbitR;
       const tz = pz + Math.sin(dr.orbitAngle) * orbitR;
-      dr.x += (tx - dr.x) * Math.min(1, 2.2 * dt);
-      dr.z += (tz - dr.z) * Math.min(1, 2.2 * dt);
+      const ddx = tx - dr.x, ddz = tz - dr.z;
+      const dd = Math.hypot(ddx, ddz);
+      const maxStep = (18.5 + stars * 0.6) * dt;
+      if (dd > maxStep && dd > 0.001) {
+        dr.x += (ddx / dd) * maxStep;
+        dr.z += (ddz / dd) * maxStep;
+      } else {
+        dr.x = tx;
+        dr.z = tz;
+      }
       dr.y = 20 + Math.sin(time * 2 + i) * 1.4;
       dr.mesh.position.set(dr.x, dr.y, dr.z);
       dr.mesh.rotation.y = Math.atan2(px - dr.x, pz - dr.z);
@@ -475,14 +514,20 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
       dr.blueL.material.color.setHex(flashA ? 0x061930 : 0x1e8cff);
 
       const dPlayer = Math.hypot(px - dr.x, pz - dr.z);
-      if (dPlayer < 45) seenNow = true;
+      if (dPlayer > 130) {
+        scene.remove(dr.mesh);
+        drones.splice(i, 1);
+        droneRespawnCooldown = 14;
+        continue;
+      }
+      if (dPlayer < 35) seenNow = true;
 
-      if (stars >= 4 && dPlayer < 48) {
+      if (stars >= 4 && dPlayer < 44) {
         dr.shootTimer -= dt;
         if (dr.shootTimer <= 0) {
-          dr.shootTimer = stars >= 5 ? 1.8 : 2.8;
+          dr.shootTimer = stars >= 5 ? 1.9 : 2.9;
           effects.spawnTracer(dr.x, dr.y - 1, dr.z, px, 1.0, pz, 0xff3b5c);
-          if (onShotHit) onShotHit(stars >= 5 ? 9 : 6);
+          if (onShotHit) onShotHit(stars >= 5 ? 8 : 5);
         }
       }
     }
@@ -495,19 +540,20 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
       }
     }
 
+    seenNow = seenNow || dispatchGrace > 0;
     isSeen = seenNow;
     if (seenNow) {
-      evasionProgress = Math.max(0, evasionProgress - dt * 0.4);
+      evasionProgress = Math.max(0, evasionProgress - dt * 0.35);
       const pinnedByFoot = !player.vehicle && footCops.some((c) => !c.dead && Math.hypot(c.x - px, c.z - pz) < 3.4);
       if ((closestCop && closestDist < 9.5 && pSpeed < 2.4) || (pinnedByFoot && pSpeed < 1.8)) {
-        bustProgress = Math.min(1, bustProgress + dt * 0.28);
+        bustProgress = Math.min(1, bustProgress + dt * 0.25);
         if (bustProgress >= 1 && onBusted) onBusted();
       } else {
         bustProgress = Math.max(0, bustProgress - dt * 0.55);
       }
     } else {
-      bustProgress = Math.max(0, bustProgress - dt * 0.8);
-      const evadeRate = 1 / (8 + stars * 1.8);
+      bustProgress = Math.max(0, bustProgress - dt * 0.85);
+      const evadeRate = 1 / (5.5 + stars * 2.1);
       evasionProgress = Math.min(1, evasionProgress + dt * evadeRate);
       if (evasionProgress >= 1) clearWanted(vehicles);
     }
@@ -552,6 +598,7 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
         effects.spawnExplosion(dr.x, dr.y, dr.z);
         scene.remove(dr.mesh);
         drones.splice(idx, 1);
+        droneRespawnCooldown = 16;
         return true;
       }
       return false;

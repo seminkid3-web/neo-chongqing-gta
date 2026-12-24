@@ -604,7 +604,10 @@ export function updateVehiclePhysics(v, input, dt, city, effects, isPlayer = fal
   return 0;
 }
 
-export function resolveVehicleCollisions(vehicles, effects, onCollision) {
+export function resolveVehicleCollisions(vehicles, effects, onCollision, dt = 0.016) {
+  for (let i = 0; i < vehicles.length; i++) {
+    vehicles[i]._colCd = Math.max(0, (vehicles[i]._colCd || 0) - dt);
+  }
   for (let i = 0; i < vehicles.length; i++) {
     const a = vehicles[i];
     for (let j = i + 1; j < vehicles.length; j++) {
@@ -613,12 +616,15 @@ export function resolveVehicleCollisions(vehicles, effects, onCollision) {
       const dz = b.z - a.z;
       const minDist = a.radius + b.radius + 0.35;
       if (dx * dx + dz * dz < minDist * minDist) {
+        if (a._colCd > 0 && b._colCd > 0) continue;
         const relSpd = Math.hypot(b.vx - a.vx, b.vz - a.vz);
-        if (relSpd > 7.5) {
+        if (relSpd > 9.0) {
+          a._colCd = 0.55;
+          b._colCd = 0.55;
           if (effects) effects.spawnSparks((a.x + b.x) * 0.5, 0.85, (a.z + b.z) * 0.5, Math.min(12, Math.floor(relSpd)));
-          const dmg = (relSpd - 6) * 0.65;
-          if (!a.destroyed) a.hp = Math.max(0, a.hp - dmg * 0.5);
-          if (!b.destroyed) b.hp = Math.max(0, b.hp - dmg * 0.5);
+          const dmg = (relSpd - 7.5) * 0.55;
+          if (!a.destroyed) a.hp = Math.max(0, a.hp - dmg * (a.driverType === 'player' ? 0.28 : 0.48));
+          if (!b.destroyed) b.hp = Math.max(0, b.hp - dmg * (b.driverType === 'player' ? 0.28 : 0.48));
           if (onCollision) onCollision(a, b, relSpd);
         }
       }

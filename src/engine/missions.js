@@ -15,21 +15,25 @@ export const MISSION_CATALOG = [
   {
     id: 'kowloon_purge',
     ch: 'CH.1',
+    act: 'ACT 1 · 구룡 입성',
     title: '구룡의 피 · 야시장 숙청',
     district: '구룡 야시장',
     desc: '갱단 지대를 소탕하고 보스 혈아 웨이(血牙 魏)를 제거하세요.',
+    bonusRewardText: '보상: 방탄복 완충 + EMP 수류탄 2발',
     reward: 2200,
     xp: 260,
-    startX: -38,
-    startZ: 52,
+    startX: -14,
+    startZ: -16,
     color: 0xff4275,
   },
   {
     id: 'sky_heist',
     ch: 'CH.2',
+    act: 'ACT 1 · 구룡 입성',
     title: '스카이 하이스트 · 황금 프로토타입',
     district: '스카이 금융구',
     desc: '기업 경비대를 뚫고 황금 하이퍼카를 탈취해 추격을 따돌리세요.',
+    bonusRewardText: '보상: 황금 하이퍼카 + 전술 샷건 해금!',
     reward: 3200,
     xp: 360,
     startX: 60,
@@ -39,9 +43,11 @@ export const MISSION_CATALOG = [
   {
     id: 'hongya_hack',
     ch: 'CH.3',
+    act: 'ACT 2 · 기업 전쟁',
     title: '홍야 블랙아웃 · 중계탑 해킹 사수',
     district: '홍야 구시가지',
     desc: '해킹 구역을 사수하며 2차 웨이브 습격을 버티고 탈출하세요.',
+    bonusRewardText: '보상: 피하 장갑 무료 강화 (+25 HP/방탄)',
     reward: 3600,
     xp: 420,
     startX: -114,
@@ -51,9 +57,11 @@ export const MISSION_CATALOG = [
   {
     id: 'dock_convoy',
     ch: 'CH.4',
+    act: 'ACT 2 · 기업 전쟁',
     title: '양자 부두 · 장갑 호송대 요격',
     district: '양자 부두',
     desc: '이동 중인 장갑 호송 차량을 무력화하고 보스 철벽 캉을 제압하세요.',
+    bonusRewardText: '보상: 화력 오버클럭 무료 강화 (+15% 피해)',
     reward: 4200,
     xp: 500,
     startX: -38,
@@ -63,9 +71,11 @@ export const MISSION_CATALOG = [
   {
     id: 'neon_gp',
     ch: 'CH.5',
+    act: 'ACT 3 · 흑룡회 결전',
     title: '미드나잇 데스레이스 · 외곽 순환 GP',
     district: '네온 광장 ~ 외곽',
     desc: 'AI 라이벌 레이서 2명과 7개 체크포인트 고속 레이스를 펼치세요.',
+    bonusRewardText: '보상: 산데비스탄 코어 강화 + 풀충전',
     reward: 3000,
     xp: 350,
     startX: 0,
@@ -75,9 +85,11 @@ export const MISSION_CATALOG = [
   {
     id: 'syndicate_finale',
     ch: 'CH.6',
+    act: 'ACT 3 · 흑룡회 결전',
     title: '최종장 · 흑룡회 총수 롱황 결전',
     district: '사이버 외곽 고속지구',
     desc: '정예 호위대를 돌파하고 레일건을 든 최종 보스 롱황을 쓰러뜨리세요.',
+    bonusRewardText: '보상: 양자 레일 카빈 해금 + 신충칭의 전설',
     reward: 7500,
     xp: 1000,
     startX: 114,
@@ -102,7 +114,9 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
   let hostileVehicles = []; // Subset targeted by drive-by & minimap danger blips
   let targetVehicle = null;
   let streetEvent = null;
-  let eventCooldown = 22;
+  let eventCooldown = 65;
+  let lastFailedId = null;
+  let retryWindowTimer = 0;
 
   // Shared active holographic objective beacon
   const beaconGroup = new THREE.Group();
@@ -278,32 +292,78 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
     return v;
   }
 
+  function getNextRecommendedMission() {
+    return MISSION_CATALOG.find((m) => !progression?.isMissionCompleted?.(m.id)) || null;
+  }
+
   function completeMission(vehicles, hud, audio, player, bonusCash = 0, bonusMsg = '', keepVehicle = null) {
     if (!active) return;
     const m = active;
     progression?.markMissionCompleted?.(m.id);
-    const totalCash = m.reward + bonusCash;
+    let extraCash = bonusCash;
+    let rewardSuffix = bonusMsg;
+
+    // Grant authentic Chapter Milestone Gear Rewards!
+    if (player) {
+      if (m.id === 'kowloon_purge') {
+        player.armor = player.maxArmor;
+        player.grenades = Math.min(player.maxGrenades || 6, (player.grenades || 0) + 2);
+        rewardSuffix += ' · 방탄 완충+수류탄2';
+      } else if (m.id === 'sky_heist') {
+        if (!player.ownedWeapons.has('shotgun')) {
+          player.ownedWeapons.add('shotgun');
+          player.ammoInMag.shotgun = 6;
+          player.ammoReserve.shotgun = Math.max(24, player.ammoReserve.shotgun || 0);
+          rewardSuffix += ' · 전술 샷건 해금!';
+        }
+      } else if (m.id === 'hongya_hack') {
+        if (!progression?.grantFreeUpgrade?.('kevlar', player, hud)) extraCash += 1200;
+      } else if (m.id === 'dock_convoy') {
+        if (!progression?.grantFreeUpgrade?.('firepower', player, hud)) extraCash += 1500;
+      } else if (m.id === 'neon_gp') {
+        if (!progression?.grantFreeUpgrade?.('overdrive', player, hud)) extraCash += 1500;
+        progression?.addOverdrive?.(100);
+      } else if (m.id === 'syndicate_finale') {
+        if (!player.ownedWeapons.has('railgun')) {
+          player.ownedWeapons.add('railgun');
+          player.ammoInMag.railgun = 8;
+          player.ammoReserve.railgun = Math.max(32, player.ammoReserve.railgun || 0);
+          rewardSuffix += ' · 양자 레일 카빈 해금!';
+        }
+      }
+    }
+
+    const totalCash = m.reward + extraCash;
     progression?.award?.(m.ch, totalCash, m.xp, { bumpCombo: false, player, hud, audio });
     progression?.addOverdrive?.(45);
     audio?.playFanfare?.(true);
     hud?.showStamp?.(
       'MISSION PASSED',
-      `${m.title} · +¥${totalCash.toLocaleString()} · +${m.xp} XP${bonusMsg}`,
+      `${m.title} · +¥${totalCash.toLocaleString()} · +${m.xp} XP${rewardSuffix}`,
       'gold'
     );
-    hud?.showFixerComms?.('깔끔한 마무리였어, 용병. 입금 완료됐으니 다음 의뢰를 확인해.');
+    const nextM = getNextRecommendedMission();
+    hud?.showFixerComms?.(
+      nextM
+        ? `깔끔했어! 다음 의뢰 [${nextM.ch} ${nextM.title}] 해금됐다. 3D 화살표를 따라 이동해.`
+        : '전 챕터 정복 완료! 너야말로 신충칭의 진짜 전설이다.'
+    );
+    lastFailedId = null;
+    retryWindowTimer = 0;
     cleanup(vehicles, keepVehicle);
-    eventCooldown = 28;
+    eventCooldown = 55;
   }
 
   function failMission(reason, vehicles, hud, audio) {
     if (!active) return;
     const title = active.title;
+    lastFailedId = active.id;
+    retryWindowTimer = 16;
     audio?.playFanfare?.(false);
     hud?.showStamp?.('MISSION FAILED', `${title} · ${reason}`, 'red');
-    hud?.showFixerComms?.(`젠장, 틀어졌군. (${reason}) 재정비하고 다시 도전해.`);
+    hud?.showFixerComms?.(`젠장, 틀어졌군. (${reason}) 16초 내 [Y] 키나 버튼으로 즉시 재도전할 수 있어.`);
     cleanup(vehicles, null);
-    eventCooldown = 30;
+    eventCooldown = 50;
   }
 
   function cancelMission(vehicles, hud) {
@@ -315,6 +375,12 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
   function startMission(missionId, vehicles, hud, audio) {
     const spec = MISSION_CATALOG.find((m) => m.id === missionId);
     if (!spec) return;
+    if (progression?.isMissionUnlocked && !progression.isMissionUnlocked(missionId, MISSION_CATALOG)) {
+      hud?.showNotification?.('이전 챕터를 먼저 완료하거나 자유 해금을 켜세요');
+      return;
+    }
+    lastFailedId = null;
+    retryWindowTimer = 0;
     clearStreetEvent(vehicles);
     cleanup(vehicles, null);
     for (const t of streetTriggers) t.group.visible = false;
@@ -639,12 +705,21 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
     const py = player.vehicle ? player.vehicle.y + 0.9 : player.y + 1.25;
     const pz = player.vehicle ? player.vehicle.z : player.z;
 
-    // Pulse street mission triggers when idle
+    if (retryWindowTimer > 0) {
+      retryWindowTimer = Math.max(0, retryWindowTimer - dt);
+    }
+
+    // Pulse unlocked street mission triggers when idle (highlight next chapter!)
     if (!active) {
+      const nextM = getNextRecommendedMission();
       const sc = 0.94 + Math.sin(time * 3.6) * 0.09;
       for (const t of streetTriggers) {
-        t.group.visible = true;
-        t.ring.scale.set(sc, sc, 1);
+        const unlocked = !progression?.isMissionUnlocked || progression.isMissionUnlocked(t.spec.id, MISSION_CATALOG);
+        t.group.visible = unlocked;
+        if (unlocked) {
+          const isNext = nextM && nextM.id === t.spec.id;
+          t.ring.scale.set(isNext ? sc * 1.18 : sc, isNext ? sc * 1.18 : sc, 1);
+        }
       }
     } else if (beaconGroup.visible) {
       const sc = 0.92 + Math.sin(time * 4.2) * 0.12;
@@ -654,11 +729,13 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
     updateMissionVehicles(dt, px, pz, city, effects, vehicles);
     const nearestAlive = updateCombatants(dt, px, py, pz, player, effects, audio, onShotHit);
 
-    // ---- Free-Roam Emergent Street Events ----
+    // ---- Free-Roam Emergent Street Events (only when calm / 0★ so no pile-ups!) ----
     if (!active) {
       if (!streetEvent) {
-        eventCooldown -= dt;
-        if (eventCooldown <= 0) spawnStreetEvent(player, vehicles, hud);
+        if ((police?.getStars?.() || 0) === 0) {
+          eventCooldown -= dt;
+          if (eventCooldown <= 0) spawnStreetEvent(player, vehicles, hud);
+        }
       } else {
         streetEvent.timer -= dt;
         const distEv = Math.hypot(streetEvent.x - px, streetEvent.z - pz);
@@ -673,7 +750,7 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
             progression?.award?.('수송차 기습', streetEvent.reward, streetEvent.xp, { player, hud, audio });
             hud?.showNotification?.(`장갑 현금수송차 탈취! +¥${streetEvent.reward.toLocaleString()}`);
             clearStreetEvent(vehicles);
-            eventCooldown = 42;
+            eventCooldown = 58;
           }
         } else if (streetEvent.kind === 'turf_war') {
           const left = rogues.filter((r) => r.isStreetEvent && !r.dead).length;
@@ -681,12 +758,12 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
             progression?.award?.('시가전 제압', streetEvent.reward, streetEvent.xp, { player, hud, audio });
             hud?.showNotification?.(`시가전 정리 완료! +¥${streetEvent.reward.toLocaleString()}`);
             clearStreetEvent(vehicles);
-            eventCooldown = 42;
+            eventCooldown = 58;
           }
         }
         if (streetEvent && (streetEvent.timer <= 0 || distEv > 180)) {
           clearStreetEvent(vehicles);
-          eventCooldown = 36;
+          eventCooldown = 48;
         }
       }
       return;
@@ -736,7 +813,7 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
         setBeacon(targetVehicle.x, targetVehicle.z, 0xffd166);
         if (player.vehicle === targetVehicle) {
           active.stage = 'deliver';
-          police.addHeat(110);
+          police.addHeat(95);
           spawnMissionVeh('suv', targetVehicle.x - 16, targetVehicle.z - 22, 0, 0x3b121c, vehicles, {
             hostile: true, hp: 200, aiRole: 'chase',
           });
@@ -771,7 +848,7 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
         }
         if (active.hackPct >= 60 && !active.wave2) {
           active.wave2 = true;
-          police.addHeat(55);
+          police.addHeat(48);
           for (const [ox, oz] of [[20, 10], [-20, 10], [0, -22]]) {
             spawnCombatant({ x: hx + ox, z: hz + oz, name: '특수 보안대', weapon: 'shotgun', hp: 110, faction: 'corp' });
           }
@@ -842,7 +919,7 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
           spawnCombatant({ x: 145, z: -152, name: '황실 친위대', weapon: 'shotgun', hp: 135, faction: 'triad' });
           spawnCombatant({ x: 159, z: -152, name: '황실 친위대', weapon: 'smg', hp: 130, faction: 'triad' });
           spawnCombatant({ x: 152, z: -145, name: '황실 친위대', weapon: 'smg', hp: 130, faction: 'triad' });
-          police.addHeat(110);
+          police.addHeat(95);
           hud?.showFixerComms?.('롱황: 신충칭의 밤은 나의 것이다! 양자 레일건으로 재로 만들어주마!');
           hud?.showNotification?.('최종 보스 출현: 흑룡회 총수 롱황!');
         }
@@ -890,7 +967,8 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
   function getNearbyMissionTrigger(px, pz, maxDist = 5.6) {
     if (active) return null;
     for (const m of MISSION_CATALOG) {
-      if (Math.hypot(px - m.startX, pz - m.startZ) <= maxDist) return m;
+      const unlocked = !progression?.isMissionUnlocked || progression.isMissionUnlocked(m.id, MISSION_CATALOG);
+      if (unlocked && Math.hypot(px - m.startX, pz - m.startZ) <= maxDist) return m;
     }
     return null;
   }
@@ -898,6 +976,17 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
   function getStreetEventObjective() {
     if (!streetEvent || active) return null;
     return { title: streetEvent.title, x: streetEvent.x, z: streetEvent.z, timer: Math.ceil(streetEvent.timer) };
+  }
+
+  function getRetryMissionId() {
+    return !active && retryWindowTimer > 0 && lastFailedId ? lastFailedId : null;
+  }
+
+  function retryLastMission(vehicles, hud, audio) {
+    const rid = getRetryMissionId();
+    if (!rid) return false;
+    startMission(rid, vehicles, hud, audio);
+    return true;
   }
 
   return {
@@ -910,9 +999,12 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
     update,
     getActiveObjective,
     getBossInfo,
-    getStreetMarkers: () => MISSION_CATALOG,
+    getStreetMarkers: () => MISSION_CATALOG.filter((m) => !progression?.isMissionUnlocked || progression.isMissionUnlocked(m.id, MISSION_CATALOG)),
     getStreetEventObjective,
     getNearbyMissionTrigger,
+    getNextRecommendedMission,
+    getRetryMissionId,
+    retryLastMission,
     isActive: () => !!active,
     getActiveId: () => active?.id || null,
   };

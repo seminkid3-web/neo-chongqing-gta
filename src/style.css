@@ -941,6 +941,53 @@ html, body {
   margin-top: 3px;
   font-weight: 700;
 }
+.mi-bonus {
+  font-size: 10px;
+  color: #ffd166;
+  margin-top: 2px;
+  font-weight: 700;
+}
+.mission-item.locked {
+  opacity: 0.52;
+  filter: grayscale(0.4);
+  cursor: not-allowed;
+}
+.mission-item.next-up {
+  border-color: rgba(0, 240, 255, 0.72);
+  box-shadow: 0 0 14px rgba(0, 240, 255, 0.22);
+}
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.unlock-btn {
+  pointer-events: auto;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 209, 102, 0.5);
+  background: rgba(255, 209, 102, 0.14);
+  color: #ffe8a3;
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.unlock-btn.active {
+  background: #ffd166;
+  color: #081018;
+}
+.retry-pill {
+  pointer-events: auto;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1.5px solid #ffd166;
+  background: rgba(16, 12, 24, 0.9);
+  color: #ffe8a3;
+  font-size: 11.5px;
+  font-weight: 900;
+  cursor: pointer;
+  box-shadow: 0 4px 18px rgba(255, 209, 102, 0.32);
+}
 
 /* Compact portrait phone tweak */
 @media (orientation: portrait) and (max-width: 600px) {

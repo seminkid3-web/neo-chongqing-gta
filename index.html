@@ -85,6 +85,7 @@
         <span class="fixer-tag">📡 첸 브로커</span>
         <span id="fixer-text" class="fixer-text"></span>
       </div>
+      <button id="btn-retry-mission" class="retry-pill hidden">🔄 의뢰 즉시 재도전 [Y]</button>
     </div>
 
     <!-- Top Right: Wanted Stars, Cash, Combo Meter, Mission & Settings Buttons -->
@@ -220,7 +221,10 @@
     <div class="settings-card">
       <div class="settings-head">
         <h2>🎯 의뢰 보드 · 6챕터 캠페인</h2>
-        <button id="btn-close-missions" class="icon-btn">✕</button>
+        <div class="head-actions">
+          <button id="btn-unlock-all" class="unlock-btn">순차 해금</button>
+          <button id="btn-close-missions" class="icon-btn">✕</button>
+        </div>
       </div>
       <div id="mission-list" class="mission-list"></div>
       <button id="btn-cancel-mission" class="action-wide danger">진행 중인 의뢰 취소</button>
