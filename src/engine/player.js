@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
-import { SIDEWALK_HEIGHT } from './city.js';
+import { SIDEWALK_HEIGHT, CELL_STRIDE } from './city.js';
 import { WEAPON_SPECS, WEAPON_LIST, buildWeaponRig } from './weapons.js';
 
 let charShadowMat = null;
@@ -23,11 +23,6 @@ function getCharShadowMat() {
   return charShadowMat;
 }
 
-/**
- * Instantiates a rigged Mixamo humanoid (`Soldier.glb` or `Xbot.glb`),
- * caches key upper/lower-body bones for procedural aiming, recoil, 3-hit melee,
- * jump tuck, and hit-flinch layering, and adds a grounded soft contact shadow!
- */
 export function instantiateRiggedChar(gltf, { bodyTint = 0x8ea4be, visorColor = 0x00f0ff, castShadow = false, yawFix = Math.PI } = {}) {
   const root = new THREE.Group();
   const model = cloneSkinned(gltf.scene);
@@ -61,7 +56,6 @@ export function instantiateRiggedChar(gltf, { bodyTint = 0x8ea4be, visorColor = 
 
   root.add(model);
 
-  // Soft grounded contact shadow decal beneath feet
   const shadow = new THREE.Mesh(
     new THREE.PlaneGeometry(1.15, 1.15).rotateX(-Math.PI * 0.5),
     getCharShadowMat()
@@ -94,8 +88,12 @@ export function instantiateRiggedChar(gltf, { bodyTint = 0x8ea4be, visorColor = 
 }
 
 /**
- * Layers procedural upper-body aiming, recoil kickback, 3-hit melee combo,
- * airborne jump tuck, and hit-flinch directly onto Mixamo bones AFTER mixer.update(dt)!
+ * Multi-Joint Keyframed Upper/Lower Body Combat & Social Animation Layer.
+ * Blends realistic shoulder/clavicle/elbow/spine/hip motion ON TOP of Mixamo Walk/Run/Idle:
+ * - Bladed Pistol & Two-Handed Rifle Aim + Snappy Recoil Recovery
+ * - 4-Stage Magazine Reload Motion (tilt -> grab hip mag -> insert -> rack slide)
+ * - Fluid 3-Hit Martial Arts Combo (Jab -> Overhand Cross -> Roundhouse Kick)
+ * - NPC Social Gestures (Chatting, Calling Police, Cowering in Terror, Smooth Collapse)
  */
 export function applyCombatBonePose(bones, state) {
   if (!bones) return;
@@ -104,94 +102,182 @@ export function applyCombatBonePose(bones, state) {
     aimPitch = 0,
     twoHanded = false,
     recoil = 0,
+    reloadPhase = 0,
     meleePhase = 0,
     meleeStep = 0,
     airborne = 0,
     flinch = 0,
+    npcGesture = 'none', // 'chat' | 'call' | 'cower'
+    gestureTime = 0,
+    collapseProgress = 0, // 0..1 smooth knee-buckle collapse
   } = state;
 
-  // 1. Tactical Upper-Body Shooting / Aiming Stance
-  if (aimBlend > 0.01) {
-    const a = aimBlend;
-    const pitch = THREE.MathUtils.clamp(aimPitch, -0.55, 0.55);
-    if (bones.Spine1) {
-      bones.Spine1.rotation.y += 0.24 * a;
-      bones.Spine1.rotation.x += (-0.08 + recoil * 0.14) * a;
-    }
-    if (bones.Spine2) {
-      bones.Spine2.rotation.y += 0.28 * a;
-      bones.Spine2.rotation.x += (-0.1 + pitch * 0.32 - recoil * 0.22) * a;
-    }
-    if (bones.Head) {
-      bones.Head.rotation.y -= 0.42 * a;
-      bones.Head.rotation.x += pitch * 0.25 * a;
-    }
+  // 0. Smooth Buckling-Knee Collapse (replaces stiff cardboard fall!)
+  if (collapseProgress > 0.01) {
+    const t = Math.min(1, collapseProgress);
+    const e = t * t * (3 - 2 * t);
+    if (bones.Spine1) bones.Spine1.rotation.x -= 0.45 * e;
+    if (bones.Spine2) bones.Spine2.rotation.x -= 0.35 * e;
+    if (bones.LeftUpLeg) bones.LeftUpLeg.rotation.x -= 0.55 * e;
+    if (bones.LeftLeg) bones.LeftLeg.rotation.x += 0.95 * e;
+    if (bones.RightUpLeg) bones.RightUpLeg.rotation.x -= 0.38 * e;
+    if (bones.RightLeg) bones.RightLeg.rotation.x += 0.72 * e;
+    if (bones.RightArm) bones.RightArm.rotation.z -= 0.65 * e;
+    if (bones.LeftArm) bones.LeftArm.rotation.z += 0.65 * e;
+    return;
+  }
+
+  // 1. 4-Stage Keyframed Reload Animation (Overrides Aim cleanly while reloading!)
+  if (reloadPhase > 0.01) {
+    const p = reloadPhase;
+    // Right hand holds tilted receiver steady at chest
+    if (bones.Spine2) bones.Spine2.rotation.y += 0.25;
     if (bones.RightArm) {
-      // Raise right arm forward to aim downrange
-      bones.RightArm.rotation.x = THREE.MathUtils.lerp(bones.RightArm.rotation.x, -1.32 + pitch * 0.85 - recoil * 0.36, a);
-      bones.RightArm.rotation.y = THREE.MathUtils.lerp(bones.RightArm.rotation.y, 0.15, a);
-      bones.RightArm.rotation.z = THREE.MathUtils.lerp(bones.RightArm.rotation.z, 0.22, a);
+      bones.RightArm.rotation.x = -0.95;
+      bones.RightArm.rotation.z = 0.38;
     }
     if (bones.RightForeArm) {
-      bones.RightForeArm.rotation.x = THREE.MathUtils.lerp(bones.RightForeArm.rotation.x, -0.18 - recoil * 0.24, a);
-      bones.RightForeArm.rotation.z = THREE.MathUtils.lerp(bones.RightForeArm.rotation.z, -0.1, a);
+      bones.RightForeArm.rotation.x = -0.82;
+      bones.RightForeArm.rotation.y = -0.55;
+    }
+    // Left hand: reach hip pouch (0..0.32) -> insert mag (0.32..0.64) -> rack slide (0.64..0.88) -> recover
+    let laX = -0.4, laY = -0.2, lfX = -0.5;
+    if (p < 0.32) {
+      const k = p / 0.32;
+      laX = THREE.MathUtils.lerp(-0.9, 0.22, k);
+      laY = THREE.MathUtils.lerp(-0.4, 0.15, k);
+      lfX = THREE.MathUtils.lerp(-0.5, -1.15, k);
+    } else if (p < 0.64) {
+      const k = (p - 0.32) / 0.32;
+      laX = THREE.MathUtils.lerp(0.22, -0.95, k);
+      laY = THREE.MathUtils.lerp(0.15, -0.58, k);
+      lfX = THREE.MathUtils.lerp(-1.15, -0.85, k);
+    } else if (p < 0.88) {
+      const k = Math.sin(((p - 0.64) / 0.24) * Math.PI);
+      laX = -1.02 + k * 0.28;
+      laY = -0.52;
+      lfX = -0.92 - k * 0.32;
+    } else {
+      const k = (p - 0.88) / 0.12;
+      laX = THREE.MathUtils.lerp(-1.02, -1.1, k);
+      laY = -0.5;
+      lfX = THREE.MathUtils.lerp(-0.92, -0.65, k);
+    }
+    if (bones.LeftArm) { bones.LeftArm.rotation.x = laX; bones.LeftArm.rotation.y = laY; }
+    if (bones.LeftForeArm) bones.LeftForeArm.rotation.x = lfX;
+    return;
+  }
+
+  // 2. Tactical Bladed Shooting / Aiming Stance with Clavicle & Recoil
+  if (aimBlend > 0.01) {
+    const a = aimBlend;
+    const pitch = THREE.MathUtils.clamp(aimPitch, -0.52, 0.52);
+    const kick = recoil * recoil; // crisp nonlinear snap back
+    if (bones.Spine1) {
+      bones.Spine1.rotation.y += 0.22 * a;
+      bones.Spine1.rotation.x += (-0.06 + kick * 0.12) * a;
+    }
+    if (bones.Spine2) {
+      bones.Spine2.rotation.y += 0.3 * a;
+      bones.Spine2.rotation.x += (-0.08 + pitch * 0.32 - kick * 0.22) * a;
+    }
+    if (bones.Head) {
+      bones.Head.rotation.y -= 0.44 * a;
+      bones.Head.rotation.x += pitch * 0.28 * a;
+    }
+    if (bones.RightShoulder) {
+      bones.RightShoulder.rotation.y += 0.12 * a;
+    }
+    if (bones.RightArm) {
+      bones.RightArm.rotation.x = THREE.MathUtils.lerp(bones.RightArm.rotation.x, -1.36 + pitch * 0.85 - kick * 0.38, a);
+      bones.RightArm.rotation.y = THREE.MathUtils.lerp(bones.RightArm.rotation.y, 0.16, a);
+      bones.RightArm.rotation.z = THREE.MathUtils.lerp(bones.RightArm.rotation.z, 0.18, a);
+    }
+    if (bones.RightForeArm) {
+      bones.RightForeArm.rotation.x = THREE.MathUtils.lerp(bones.RightForeArm.rotation.x, -0.22 - kick * 0.28, a);
+      bones.RightForeArm.rotation.z = THREE.MathUtils.lerp(bones.RightForeArm.rotation.z, -0.08, a);
     }
     if (bones.LeftArm) {
       if (twoHanded) {
-        // Two-handed rifle/SMG/shotgun support grip
-        bones.LeftArm.rotation.x = THREE.MathUtils.lerp(bones.LeftArm.rotation.x, -1.18 + pitch * 0.75 - recoil * 0.22, a);
-        bones.LeftArm.rotation.y = THREE.MathUtils.lerp(bones.LeftArm.rotation.y, -0.58, a);
-        bones.LeftArm.rotation.z = THREE.MathUtils.lerp(bones.LeftArm.rotation.z, -0.35, a);
+        bones.LeftArm.rotation.x = THREE.MathUtils.lerp(bones.LeftArm.rotation.x, -1.16 + pitch * 0.78 - kick * 0.2, a);
+        bones.LeftArm.rotation.y = THREE.MathUtils.lerp(bones.LeftArm.rotation.y, -0.62, a);
+        bones.LeftArm.rotation.z = THREE.MathUtils.lerp(bones.LeftArm.rotation.z, -0.32, a);
       } else {
-        // Pistol off-hand support
-        bones.LeftArm.rotation.x = THREE.MathUtils.lerp(bones.LeftArm.rotation.x, -0.95 + pitch * 0.6, a);
-        bones.LeftArm.rotation.y = THREE.MathUtils.lerp(bones.LeftArm.rotation.y, -0.45, a);
+        bones.LeftArm.rotation.x = THREE.MathUtils.lerp(bones.LeftArm.rotation.x, -1.12 + pitch * 0.72 - kick * 0.18, a);
+        bones.LeftArm.rotation.y = THREE.MathUtils.lerp(bones.LeftArm.rotation.y, -0.48, a);
+        bones.LeftArm.rotation.z = THREE.MathUtils.lerp(bones.LeftArm.rotation.z, -0.22, a);
       }
     }
-    if (bones.LeftForeArm && twoHanded) {
-      bones.LeftForeArm.rotation.x = THREE.MathUtils.lerp(bones.LeftForeArm.rotation.x, -0.68, a);
-      bones.LeftForeArm.rotation.z = THREE.MathUtils.lerp(bones.LeftForeArm.rotation.z, 0.45, a);
+    if (bones.LeftForeArm) {
+      bones.LeftForeArm.rotation.x = THREE.MathUtils.lerp(bones.LeftForeArm.rotation.x, twoHanded ? -0.74 : -0.58, a);
+      bones.LeftForeArm.rotation.z = THREE.MathUtils.lerp(bones.LeftForeArm.rotation.z, 0.42, a);
     }
   }
 
-  // 2. 3-Hit Melee Combo (0: Right Hook, 1: Left Cross, 2: High Kick!)
+  // 3. Fluid 3-Hit Martial Arts Combo (Jab -> Overhand Cross -> High Roundhouse Kick)
   if (meleePhase > 0.01) {
-    const swing = Math.sin(meleePhase * Math.PI);
+    // Fast snap-in (0..0.35), hold impact (0.35..0.55), smooth recovery (0.55..1.0)
+    const swing = meleePhase < 0.35
+      ? Math.sin((meleePhase / 0.35) * Math.PI * 0.5)
+      : Math.cos(((meleePhase - 0.35) / 0.65) * Math.PI * 0.5);
+
     if (meleeStep === 0) {
-      if (bones.Spine2) bones.Spine2.rotation.y -= swing * 0.72;
-      if (bones.RightArm) {
-        bones.RightArm.rotation.x -= swing * 1.45;
-        bones.RightArm.rotation.z += swing * 0.35;
-      }
-      if (bones.RightForeArm) bones.RightForeArm.rotation.x -= swing * 0.45;
+      if (bones.Spine1) bones.Spine1.rotation.y -= swing * 0.45;
+      if (bones.Spine2) { bones.Spine2.rotation.y -= swing * 0.65; bones.Spine2.rotation.x += swing * 0.18; }
+      if (bones.RightArm) { bones.RightArm.rotation.x = THREE.MathUtils.lerp(bones.RightArm.rotation.x, -1.55, swing); bones.RightArm.rotation.z += swing * 0.25; }
+      if (bones.RightForeArm) bones.RightForeArm.rotation.x = THREE.MathUtils.lerp(bones.RightForeArm.rotation.x, -0.15, swing);
+      if (bones.LeftArm) bones.LeftArm.rotation.x = THREE.MathUtils.lerp(bones.LeftArm.rotation.x, -0.75, swing);
     } else if (meleeStep === 1) {
-      if (bones.Spine2) bones.Spine2.rotation.y += swing * 0.78;
-      if (bones.LeftArm) {
-        bones.LeftArm.rotation.x -= swing * 1.5;
-        bones.LeftArm.rotation.z -= swing * 0.35;
-      }
-      if (bones.LeftForeArm) bones.LeftForeArm.rotation.x -= swing * 0.42;
+      if (bones.Spine1) bones.Spine1.rotation.y += swing * 0.5;
+      if (bones.Spine2) { bones.Spine2.rotation.y += swing * 0.78; bones.Spine2.rotation.x += swing * 0.22; }
+      if (bones.LeftArm) { bones.LeftArm.rotation.x = THREE.MathUtils.lerp(bones.LeftArm.rotation.x, -1.58, swing); bones.LeftArm.rotation.z -= swing * 0.3; }
+      if (bones.LeftForeArm) bones.LeftForeArm.rotation.x = THREE.MathUtils.lerp(bones.LeftForeArm.rotation.x, -0.2, swing);
+      if (bones.RightArm) bones.RightArm.rotation.x = THREE.MathUtils.lerp(bones.RightArm.rotation.x, -0.6, swing);
     } else {
-      // High cyber kick!
-      if (bones.Spine1) bones.Spine1.rotation.x -= swing * 0.35;
-      if (bones.RightUpLeg) bones.RightUpLeg.rotation.x -= swing * 1.45;
-      if (bones.RightLeg) bones.RightLeg.rotation.x += swing * 0.25;
-      if (bones.LeftArm) bones.LeftArm.rotation.x -= swing * 0.75;
+      if (bones.Spine1) { bones.Spine1.rotation.x -= swing * 0.4; bones.Spine1.rotation.y -= swing * 0.45; }
+      if (bones.RightUpLeg) { bones.RightUpLeg.rotation.x = THREE.MathUtils.lerp(bones.RightUpLeg.rotation.x, -1.55, swing); bones.RightUpLeg.rotation.z -= swing * 0.35; }
+      if (bones.RightLeg) bones.RightLeg.rotation.x = THREE.MathUtils.lerp(bones.RightLeg.rotation.x, 0.18, swing);
+      if (bones.LeftArm) bones.LeftArm.rotation.x -= swing * 0.85;
+      if (bones.RightArm) bones.RightArm.rotation.z -= swing * 0.65;
     }
   }
 
-  // 3. Airborne Jump Knee Tuck
+  // 4. Airborne Jump Tuck
   if (airborne > 0.01) {
     if (bones.LeftUpLeg) bones.LeftUpLeg.rotation.x -= 0.48 * airborne;
-    if (bones.LeftLeg) bones.LeftLeg.rotation.x += 0.65 * airborne;
+    if (bones.LeftLeg) bones.LeftLeg.rotation.x += 0.68 * airborne;
     if (bones.RightUpLeg) bones.RightUpLeg.rotation.x -= 0.32 * airborne;
-    if (bones.RightLeg) bones.RightLeg.rotation.x += 0.48 * airborne;
+    if (bones.RightLeg) bones.RightLeg.rotation.x += 0.5 * airborne;
   }
 
-  // 4. Hit Flinch Impulse
+  // 5. NPC Living Social & Panic Gestures
+  if (npcGesture === 'chat') {
+    const wave = Math.sin(gestureTime * 3.8);
+    if (bones.RightArm) bones.RightArm.rotation.x -= 0.42 + wave * 0.14;
+    if (bones.RightForeArm) bones.RightForeArm.rotation.x -= 0.65 + wave * 0.18;
+    if (bones.Head) bones.Head.rotation.x += Math.sin(gestureTime * 2.1) * 0.12;
+  } else if (npcGesture === 'call') {
+    // Witness holding phone up to right ear calling Public Security!
+    if (bones.RightArm) { bones.RightArm.rotation.x = -1.05; bones.RightArm.rotation.z = -0.35; }
+    if (bones.RightForeArm) bones.RightForeArm.rotation.x = -1.65;
+    if (bones.Head) bones.Head.rotation.z = 0.14;
+  } else if (npcGesture === 'cower') {
+    // Crouching with both hands shielding head in terror
+    if (bones.Spine1) bones.Spine1.rotation.x += 0.48;
+    if (bones.LeftUpLeg) bones.LeftUpLeg.rotation.x -= 0.72;
+    if (bones.LeftLeg) bones.LeftLeg.rotation.x += 1.25;
+    if (bones.RightUpLeg) bones.RightUpLeg.rotation.x -= 0.72;
+    if (bones.RightLeg) bones.RightLeg.rotation.x += 1.25;
+    if (bones.RightArm) { bones.RightArm.rotation.x = -1.45; bones.RightArm.rotation.z = -0.4; }
+    if (bones.RightForeArm) bones.RightForeArm.rotation.x = -1.45;
+    if (bones.LeftArm) { bones.LeftArm.rotation.x = -1.45; bones.LeftArm.rotation.z = 0.4; }
+    if (bones.LeftForeArm) bones.LeftForeArm.rotation.x = -1.45;
+  }
+
+  // 6. Hit Flinch Impulse
   if (flinch > 0.01) {
-    if (bones.Spine2) bones.Spine2.rotation.x -= flinch * 0.42;
-    if (bones.Head) bones.Head.rotation.x -= flinch * 0.3;
+    if (bones.Spine2) bones.Spine2.rotation.x -= flinch * 0.48;
+    if (bones.Head) bones.Head.rotation.x -= flinch * 0.34;
   }
 }
 
@@ -209,7 +295,6 @@ export function createPlayer(scene, assets, physics, startX = -4.5, startZ = 22)
   char.root.position.set(startX, 0, startZ);
   scene.add(char.root);
 
-  // Meter-scale 3D weapon mount synced cleanly to mixamorig:RightHand every frame!
   const weaponAnchor = new THREE.Group();
   char.root.add(weaponAnchor);
   const weaponRigs = {};
@@ -248,12 +333,12 @@ export function createPlayer(scene, assets, physics, startX = -4.5, startZ = 22)
     invulnTimer: 0,
     radius: 0.52,
 
-    // Combat, weapon, aiming & motion state
     currentWeapon: 'pistol',
     ownedWeapons: new Set(['unarmed', 'pistol', 'smg']),
     ammoInMag: { pistol: 12, smg: 32, shotgun: 6 },
     ammoReserve: { pistol: 96, smg: 160, shotgun: 30 },
     reloadTimer: 0,
+    reloadDuration: 1.2,
     isAds: false,
     aimHoldTimer: 0,
     aimBlend: 0,
@@ -266,12 +351,8 @@ export function createPlayer(scene, assets, physics, startX = -4.5, startZ = 22)
     hitFlinch: 0,
     airborneBlend: 0,
 
-    setVisible(v) {
-      char.root.visible = v;
-    },
-    getWeaponSpec() {
-      return WEAPON_SPECS[this.currentWeapon] || WEAPON_SPECS.pistol;
-    },
+    setVisible(v) { char.root.visible = v; },
+    getWeaponSpec() { return WEAPON_SPECS[this.currentWeapon] || WEAPON_SPECS.pistol; },
     switchWeapon(wid) {
       if (!WEAPON_SPECS[wid] || !this.ownedWeapons.has(wid)) return false;
       if (this.currentWeapon === wid) return true;
@@ -288,6 +369,7 @@ export function createPlayer(scene, assets, physics, startX = -4.5, startZ = 22)
       const inMag = this.ammoInMag[spec.id] || 0;
       const res = this.ammoReserve[spec.id] || 0;
       if (inMag >= spec.magSize || res <= 0) return false;
+      this.reloadDuration = spec.reloadTime;
       this.reloadTimer = spec.reloadTime;
       return true;
     },
@@ -295,7 +377,7 @@ export function createPlayer(scene, assets, physics, startX = -4.5, startZ = 22)
       if (this.meleeTimer > 0.08) return false;
       this.meleeDuration = this.meleeStep === 2 ? 0.4 : 0.32;
       this.meleeTimer = this.meleeDuration;
-      this.meleeComboReset = 1.2;
+      this.meleeComboReset = 1.25;
       const stepUsed = this.meleeStep;
       this.meleeStep = (this.meleeStep + 1) % 3;
       return { step: stepUsed };
@@ -336,7 +418,6 @@ export function createPlayer(scene, assets, physics, startX = -4.5, startZ = 22)
     },
   };
 
-  // Show default pistol at start
   weaponRigs.pistol.group.visible = true;
   return player;
 }
@@ -345,7 +426,7 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
   if (player.invulnTimer > 0) player.invulnTimer -= dt;
   if (player.shootCooldown > 0) player.shootCooldown -= dt;
   if (player.aimHoldTimer > 0) player.aimHoldTimer -= dt;
-  if (player.recoil > 0) player.recoil = Math.max(0, player.recoil - dt * 6.2);
+  if (player.recoil > 0) player.recoil = Math.max(0, player.recoil - dt * 6.5);
   if (player.hitFlinch > 0) player.hitFlinch = Math.max(0, player.hitFlinch - dt * 5.0);
   if (player.meleeTimer > 0) player.meleeTimer = Math.max(0, player.meleeTimer - dt);
   if (player.meleeComboReset > 0) {
@@ -353,7 +434,6 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
     if (player.meleeComboReset <= 0) player.meleeStep = 0;
   }
 
-  // Reload timer completion
   if (player.reloadTimer > 0) {
     player.reloadTimer -= dt;
     if (player.reloadTimer <= 0) {
@@ -404,13 +484,11 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
     player.setAnim('Idle', 1.0);
   }
 
-  // Forward melee lunge
   if (player.meleeTimer > player.meleeDuration * 0.45) {
     player.vx += Math.sin(player.heading) * 6.5 * dt * 10;
     player.vz += Math.cos(player.heading) * 6.5 * dt * 10;
   }
 
-  // Rotate character to match camera aim direction smoothly when aiming or shooting!
   if (isAimingNow) {
     const aimYaw = Math.atan2(forwardX, forwardZ);
     let diff = aimYaw - player.heading;
@@ -424,10 +502,10 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
     player.onGround = false;
   }
 
-  let groundY = 0;
-  const modX = Math.abs(((player.x + 38) % 76 + 76) % 76 - 38);
-  const modZ = Math.abs(((player.z + 38) % 76 + 76) % 76 - 38);
-  if (modX < 27 && modZ < 27) groundY = SIDEWALK_HEIGHT;
+  // Sidewalk elevation check aligned to chunked 76m road grid (roads at multiples of 76m, blocks at +38m)
+  const localX = ((player.x % CELL_STRIDE) + CELL_STRIDE) % CELL_STRIDE;
+  const localZ = ((player.z % CELL_STRIDE) + CELL_STRIDE) % CELL_STRIDE;
+  const groundY = (localX > 11 && localX < 65 && localZ > 11 && localZ < 65) ? SIDEWALK_HEIGHT : 0;
 
   let dy = 0;
   if (player.y > groundY || player.vy > 0) {
@@ -456,10 +534,9 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
 
   player.airborneBlend += ((player.onGround ? 0 : 1) - player.airborneBlend) * Math.min(1, 12 * dt);
 
-  // 1. Update base skeletal animation
   player.mixer.update(dt);
 
-  // 2. Layer procedural upper-body aiming, recoil, melee combo, jump tuck, and flinch!
+  const reloadPhase = player.reloadTimer > 0 ? 1 - player.reloadTimer / (player.reloadDuration || 1.2) : 0;
   const meleePhase = player.meleeTimer > 0 ? 1 - player.meleeTimer / player.meleeDuration : 0;
   const activeStep = (player.meleeStep + 2) % 3;
   applyCombatBonePose(player.bones, {
@@ -467,6 +544,7 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
     aimPitch: player.aimPitch,
     twoHanded: spec.twoHanded,
     recoil: player.recoil,
+    reloadPhase,
     meleePhase,
     meleeStep: activeStep,
     airborne: player.airborneBlend,
@@ -476,19 +554,19 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
   player.mesh.position.set(player.x, player.y, player.z);
   player.mesh.rotation.y = player.heading;
 
-  // 3. Sync 3D weapon anchor to exact animated RightHand bone & orient barrel toward 3D aim point!
   if (spec.isGun && player.bones.RightHand) {
     player.mesh.updateMatrixWorld(true);
     player.bones.RightHand.getWorldPosition(_handWorld);
     _handLocal.copy(_handWorld);
     player.mesh.worldToLocal(_handLocal);
 
-    // Blend between relaxed hip hand position and crisp shoulder aiming position
     const aimOffsetZ = player.aimBlend * 0.08 - player.recoil * 0.07;
     const aimOffsetY = -0.02 + player.aimBlend * 0.02 + player.recoil * 0.025;
     player.weaponAnchor.position.set(_handLocal.x, _handLocal.y + aimOffsetY, _handLocal.z + aimOffsetZ);
 
-    if (aimWorldPoint && player.aimBlend > 0.35) {
+    if (reloadPhase > 0.01) {
+      player.weaponAnchor.rotation.set(0.35, -0.55, 0.45);
+    } else if (aimWorldPoint && player.aimBlend > 0.35) {
       player.weaponAnchor.lookAt(aimWorldPoint);
       player.weaponAnchor.rotateX(-player.recoil * 0.24);
     } else {
@@ -497,25 +575,52 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
   }
 }
 
-export function createPedestrians(scene, assets, city, count = 12) {
+// ---- LIVING INTERACTIVE NPC ECOSYSTEM (Citizens, Night-Market Vendors, Triad Gangsters) ----
+
+const CITIZEN_CHAT_LINES = [
+  '오늘 구룡 야시장 샤오미엔 끝내주더라',
+  '공안 드론 요즘 너무 자주 뜨네...',
+  '저 빨간 용영 하이퍼카 봤어? 미쳤던데',
+  '비 오는 날엔 네온 광장이 제일 예뻐',
+  '흑시장 무기점에 신형 샷건 들어왔대',
+  '홍야 구시가지 쪽에 갱단들 모인다더라',
+  '스카이 금융구 야경 진짜 높다...',
+];
+const GREET_REPLIES = [
+  '안녕! 구룡 야시장 노점 국수 먹으면 체력 확 차.',
+  '조심해, 공안 순찰대가 요즘 빡세게 돌아.',
+  '수배 올라가면 초록색 수리소(賽博改裝)로 튀어!',
+  '야시장 흑시장(賽博軍火)에서 샷건 파는 거 알지?',
+  '양자 부두 점프대에서 날아보면 보너스 준대!',
+];
+const PANIC_LINES = ['으악! 총이다!!', '미친놈이다! 도망쳐!', '공안 불러!!', '살려주세요!'];
+const CALL_LINES = ['여보세요 공안이죠? 여기 총격전이에요!', '신고합니다! 무장 용의자가 있어요!'];
+const TRIAD_TAUNTS = ['구룡 구역에서 나대냐?!', '오늘 제대로 걸렸어!', '주먹 맛 좀 볼래?!'];
+
+export function createPedestrians(scene, assets, city, count = 14) {
   const tints = [0x8ea2ba, 0xb88f84, 0x7aa4aa, 0xa88eb8, 0xb8ab88, 0x82a896];
   const visors = [0x00f0ff, 0xff4275, 0xffc94d, 0x00ffaa, 0xb388ff];
   const peds = [];
   const hasXbot = !!assets.xbotGltf;
 
   for (let i = 0; i < count; i++) {
-    const pos = pickSidewalkSpot(city);
-    // Mix Xbot sleek cyber-citizens (75%) + Soldier citizens (25%) for distinct crowd variety
-    const useXbot = hasXbot && i % 4 !== 0;
-    const pedGltf = useXbot ? (i % 2 === 0 ? assets.xbotGltf : (assets.citizenFemaleGltf || assets.xbotGltf)) : assets.soldierGltf;
+    const pos = pickSidewalkSpotAround(0, 0, 14, 66);
+    const role = i % 6 === 0 ? 'vendor' : (i % 5 === 0 ? 'triad' : 'citizen');
+    const useXbot = hasXbot && role !== 'triad';
+    const pedGltf = role === 'triad'
+      ? (assets.gangCharGltf || assets.soldierGltf)
+      : useXbot
+      ? (i % 2 === 0 ? assets.xbotGltf : (assets.citizenFemaleGltf || assets.xbotGltf))
+      : assets.soldierGltf;
+
     const char = instantiateRiggedChar(pedGltf, {
-      bodyTint: tints[i % tints.length],
-      visorColor: visors[i % visors.length],
+      bodyTint: role === 'triad' ? 0x8a323c : role === 'vendor' ? 0xc8a464 : tints[i % tints.length],
+      visorColor: role === 'triad' ? 0xff4275 : role === 'vendor' ? 0xffc94d : visors[i % visors.length],
       castShadow: false,
       yawFix: useXbot ? 0 : Math.PI,
     });
     char.root.position.set(pos.x, SIDEWALK_HEIGHT, pos.z);
-    char.setAnim('walk', 0.85);
+    char.setAnim(role === 'vendor' ? 'idle' : 'walk', 0.85);
     scene.add(char.root);
 
     peds.push({
@@ -523,13 +628,23 @@ export function createPedestrians(scene, assets, city, count = 12) {
       bones: char.bones,
       mixer: char.mixer,
       setAnim: char.setAnim,
+      role,
+      name: role === 'vendor' ? '야시장 노점상' : role === 'triad' ? '구룡 갱단원' : '신충칭 시민',
       x: pos.x, z: pos.z,
       dirX: Math.random() < 0.5 ? 1 : -1,
       dirZ: 0,
-      speed: 1.9 + Math.random() * 0.9,
-      hp: 60,
-      maxHp: 60,
+      speed: role === 'vendor' ? 0 : (1.8 + Math.random() * 0.9),
+      hp: role === 'triad' ? 80 : 60,
+      maxHp: role === 'triad' ? 80 : 60,
+      state: role === 'vendor' ? 'vendor' : 'walk', // walk | chat | flee | cower | call_police | fight | vendor
+      chatPartner: null,
+      stateTimer: 2 + Math.random() * 5,
+      speechText: role === 'vendor' ? '따끈한 충칭 샤오미엔 ¥60!' : '',
+      speechTimer: role === 'vendor' ? 5 : 0,
+      reportedPolice: false,
+      attackCooldown: 0,
       hitFlinch: 0,
+      collapseAnim: 0,
       fleeTimer: 0,
       turnTimer: 3 + Math.random() * 6,
       hitCooldown: 0,
@@ -539,11 +654,11 @@ export function createPedestrians(scene, assets, city, count = 12) {
   return peds;
 }
 
-export function spawnFleeingPed(scene, assets, x, z, awayX, awayZ) {
-  const useXbot = !!assets.xbotGltf;
-  const char = instantiateRiggedChar(useXbot ? assets.xbotGltf : assets.soldierGltf, {
-    bodyTint: 0xb09c88,
-    visorColor: 0xffc94d,
+export function spawnFleeingPed(scene, assets, x, z, awayX, awayZ, tough = false) {
+  const useXbot = !!assets.xbotGltf && !tough;
+  const char = instantiateRiggedChar(useXbot ? assets.xbotGltf : (assets.gangCharGltf || assets.soldierGltf), {
+    bodyTint: tough ? 0x8a343e : 0xb09c88,
+    visorColor: tough ? 0xff3b5c : 0xffc94d,
     castShadow: false,
     yawFix: useXbot ? 0 : Math.PI,
   });
@@ -556,25 +671,55 @@ export function spawnFleeingPed(scene, assets, x, z, awayX, awayZ) {
     bones: char.bones,
     mixer: char.mixer,
     setAnim: char.setAnim,
+    role: tough ? 'triad' : 'citizen',
+    name: tough ? '분노한 차주' : '도망치는 운전자',
     x, z,
     dirX: awayX / len, dirZ: awayZ / len,
-    speed: 6.4, hp: 50, maxHp: 50, hitFlinch: 0,
-    fleeTimer: 8.0, turnTimer: 5,
+    speed: 6.4, hp: tough ? 75 : 50, maxHp: tough ? 75 : 50,
+    state: tough ? 'fight' : 'flee',
+    stateTimer: 9.0,
+    speechText: tough ? '내 차에서 내려!!' : '내 차!! 도둑이야!!',
+    speechTimer: 3.5,
+    reportedPolice: false,
+    attackCooldown: 1.0,
+    hitFlinch: 0, collapseAnim: 0,
+    fleeTimer: 8.5, turnTimer: 5,
     hitCooldown: 1.0, knockedTimer: 0, temporary: true,
   };
 }
 
-export function panicNearbyPedestrians(peds, ox, oz, radius = 34) {
+export function panicNearbyPedestrians(peds, ox, oz, radius = 36) {
   const rSq = radius * radius;
+  let witnessAssigned = false;
   for (const p of peds) {
     if (p.knockedTimer > 0) continue;
     const dx = p.x - ox, dz = p.z - oz;
     const dSq = dx * dx + dz * dz;
     if (dSq < rSq) {
       const d = Math.sqrt(dSq) || 1;
-      p.dirX = dx / d;
-      p.dirZ = dz / d;
-      p.fleeTimer = Math.max(p.fleeTimer, 6.5);
+      p.dirX = dx / d; p.dirZ = dz / d;
+      p.chatPartner = null;
+      if (p.role === 'triad' && d < 22) {
+        p.state = 'fight';
+        p.speechText = TRIAD_TAUNTS[Math.floor(Math.random() * TRIAD_TAUNTS.length)];
+        p.speechTimer = 3.0;
+      } else if (!witnessAssigned && d > 12 && d < 28 && !p.reportedPolice) {
+        witnessAssigned = true;
+        p.state = 'call_police';
+        p.stateTimer = 3.2;
+        p.speechText = CALL_LINES[Math.floor(Math.random() * CALL_LINES.length)];
+        p.speechTimer = 3.2;
+      } else if (d < 12 && Math.random() < 0.45) {
+        p.state = 'cower';
+        p.stateTimer = 5.0;
+        p.speechText = PANIC_LINES[Math.floor(Math.random() * PANIC_LINES.length)];
+        p.speechTimer = 2.8;
+      } else {
+        p.state = 'flee';
+        p.fleeTimer = 7.5;
+        p.speechText = PANIC_LINES[Math.floor(Math.random() * PANIC_LINES.length)];
+        p.speechTimer = 2.6;
+      }
     }
   }
 }
@@ -583,69 +728,237 @@ export function damagePedestrian(ped, dmg, knockX, knockZ, effects) {
   if (!ped || ped.knockedTimer > 0) return false;
   ped.hp -= dmg;
   ped.hitFlinch = 1.0;
+  ped.chatPartner = null;
   ped.x += knockX * 0.45;
   ped.z += knockZ * 0.45;
   const len = Math.hypot(knockX, knockZ) || 1;
   ped.dirX = knockX / len;
   ped.dirZ = knockZ / len;
-  ped.fleeTimer = 8.0;
+  if (ped.role === 'triad') {
+    ped.state = 'fight';
+    ped.speechText = '이 자식이!!';
+    ped.speechTimer = 2.5;
+  } else {
+    ped.state = 'flee';
+    ped.fleeTimer = 8.0;
+    ped.speechText = '악! 살려줘!';
+    ped.speechTimer = 2.4;
+  }
   if (effects) effects.spawnHitImpact(ped.x, SIDEWALK_HEIGHT + 1.1, ped.z, true);
   if (ped.hp <= 0) {
-    ped.knockedTimer = 7.5;
-    ped.hitCooldown = 8.0;
-    if (effects) effects.spawnPickup('cash', ped.x, SIDEWALK_HEIGHT, ped.z, 80 + Math.floor(Math.random() * 90));
+    ped.knockedTimer = 8.0;
+    ped.collapseAnim = 0.01;
+    ped.hitCooldown = 8.5;
+    ped.speechTimer = 0;
+    if (effects) effects.spawnPickup('cash', ped.x, SIDEWALK_HEIGHT, ped.z, ped.role === 'triad' ? 220 : 90 + Math.floor(Math.random() * 80));
     return true;
   }
   return false;
 }
 
-export function updatePedestrians(peds, dt, vehicles, city, scene, onPedHit) {
+/**
+ * Direct Player-to-NPC Interaction:
+ * - 'greet'  : Friendly reply / district tips & rumors
+ * - 'provoke': Intimidate/mug citizen (drops cash + heat) OR trigger Triad brawl!
+ * - 'buy'    : Buy street food from Night-Market Vendor (¥60 -> HP +35, Armor +15)
+ */
+export function interactWithNpc(ped, action, player, police, effects, audio, hud) {
+  if (!ped || ped.knockedTimer > 0) return;
+  ped.chatPartner = null;
+  ped.dirX = player.x - ped.x;
+  ped.dirZ = player.z - ped.z;
+  const len = Math.hypot(ped.dirX, ped.dirZ) || 1;
+  ped.dirX /= len; ped.dirZ /= len;
+
+  if (action === 'buy' && ped.role === 'vendor') {
+    if (player.cash < 60) {
+      ped.speechText = '돈이 모자라네, ¥60이야!';
+      ped.speechTimer = 2.6;
+      hud.showNotification('현금 부족 (필요: ¥60)');
+      return;
+    }
+    player.cash -= 60;
+    player.hp = Math.min(player.maxHp, player.hp + 35);
+    player.armor = Math.min(player.maxArmor, player.armor + 15);
+    audio.playPickup();
+    ped.speechText = '맛있게 먹어! 기운 날 거야!';
+    ped.speechTimer = 3.0;
+    hud.showNotification('충칭 샤오미엔 섭취! 체력 +35 · 방탄 +15');
+    return;
+  }
+
+  if (action === 'greet') {
+    ped.state = 'chat';
+    ped.stateTimer = 3.5;
+    if (ped.role === 'triad') {
+      ped.speechText = '볼일 없으면 빨리 꺼져.';
+    } else if (ped.role === 'vendor') {
+      ped.speechText = '어서 와! 샤오미엔 한 그릇 ¥60에 줄게!';
+    } else {
+      ped.speechText = GREET_REPLIES[Math.floor(Math.random() * GREET_REPLIES.length)];
+    }
+    ped.speechTimer = 3.6;
+    return;
+  }
+
+  if (action === 'provoke') {
+    if (ped.role === 'triad') {
+      ped.state = 'fight';
+      ped.speechText = TRIAD_TAUNTS[Math.floor(Math.random() * TRIAD_TAUNTS.length)];
+      ped.speechTimer = 3.0;
+      hud.showNotification('구룡 갱단원이 적대적으로 변했습니다!');
+    } else {
+      const loot = 90 + Math.floor(Math.random() * 110);
+      effects.spawnPickup('cash', ped.x, SIDEWALK_HEIGHT, ped.z, loot);
+      ped.state = 'flee';
+      ped.fleeTimer = 8.0;
+      ped.dirX = -ped.dirX; ped.dirZ = -ped.dirZ;
+      ped.speechText = '돈 줄게요! 제발 살려주세요!';
+      ped.speechTimer = 3.0;
+      police.addHeat(22);
+      hud.showNotification(`시민 협박 성공! 현금 ¥${loot} 드랍`);
+    }
+  }
+}
+
+export function updatePedestrians(peds, dt, time, player, vehicles, city, scene, police, effects, audio, onPedHit, onPlayerHit) {
+  const px = player.vehicle ? player.vehicle.x : player.x;
+  const pz = player.vehicle ? player.vehicle.z : player.z;
+
   for (let i = peds.length - 1; i >= 0; i--) {
     const p = peds[i];
     if (p.hitCooldown > 0) p.hitCooldown -= dt;
     if (p.hitFlinch > 0) p.hitFlinch = Math.max(0, p.hitFlinch - dt * 5);
+    if (p.speechTimer > 0) p.speechTimer -= dt;
+    if (p.attackCooldown > 0) p.attackCooldown -= dt;
 
+    // Smooth buckling-knee collapse when knocked down
     if (p.knockedTimer > 0) {
       p.knockedTimer -= dt;
-      p.mesh.rotation.x = Math.PI * 0.48;
-      p.mesh.position.y = 0.28;
+      p.collapseAnim = Math.min(1, p.collapseAnim + dt * 2.5);
+      p.mesh.rotation.x = p.collapseAnim * Math.PI * 0.48;
+      p.mesh.position.y = THREE.MathUtils.lerp(SIDEWALK_HEIGHT, 0.26, p.collapseAnim);
+      applyCombatBonePose(p.bones, { collapseProgress: p.collapseAnim });
       if (p.knockedTimer <= 0) {
         if (p.temporary) { scene.remove(p.mesh); peds.splice(i, 1); continue; }
-        const spot = pickSidewalkSpot(city);
+        const spot = pickSidewalkSpotAround(px, pz, 28, 72);
         p.x = spot.x; p.z = spot.z;
-        p.hp = p.maxHp;
+        p.hp = p.maxHp; p.collapseAnim = 0; p.reportedPolice = false;
+        p.state = p.role === 'vendor' ? 'vendor' : 'walk';
         p.mesh.rotation.x = 0; p.mesh.position.y = SIDEWALK_HEIGHT;
       }
       continue;
     }
 
-    if (p.fleeTimer > 0) {
+    // Dynamic crowd streaming across the 1.82 km megacity!
+    const distToPlayer = Math.hypot(p.x - px, p.z - pz);
+    if (distToPlayer > 86) {
+      if (p.temporary) { scene.remove(p.mesh); peds.splice(i, 1); continue; }
+      const spot = p.role === 'vendor' && city.vendorSpots?.length
+        ? city.vendorSpots[i % city.vendorSpots.length]
+        : pickSidewalkSpotAround(px, pz, 30, 74);
+      p.x = spot.x; p.z = spot.z;
+      p.state = p.role === 'vendor' ? 'vendor' : 'walk';
+      p.chatPartner = null; p.reportedPolice = false;
+      p.mesh.position.set(p.x, SIDEWALK_HEIGHT, p.z);
+      continue;
+    }
+
+    let gesture = 'none';
+    let moveSpd = 0;
+
+    if (p.state === 'fight') {
+      const dx = px - p.x, dz = pz - p.z;
+      const d = Math.hypot(dx, dz) || 1;
+      p.dirX = dx / d; p.dirZ = dz / d;
+      if (d > 2.2 && !player.vehicle) {
+        moveSpd = 5.4;
+        p.setAnim('run', 1.05);
+      } else {
+        p.setAnim('idle', 1.0);
+        if (!player.vehicle && d <= 2.4 && p.attackCooldown <= 0) {
+          p.attackCooldown = 1.25;
+          if (audio) audio.playMelee(true);
+          if (effects) effects.spawnSparks(px, player.y + 1.1, pz, 5);
+          if (onPlayerHit) onPlayerHit(11);
+        }
+      }
+    } else if (p.state === 'call_police') {
+      gesture = 'call';
+      p.setAnim('idle', 1.0);
+      p.stateTimer -= dt;
+      if (p.stateTimer <= 0) {
+        p.reportedPolice = true;
+        if (police) police.addHeat(38);
+        p.state = 'flee';
+        p.fleeTimer = 6.0;
+        p.speechText = '신고 완료! 공안 온다!';
+        p.speechTimer = 2.4;
+      }
+    } else if (p.state === 'cower') {
+      gesture = 'cower';
+      p.setAnim('idle', 1.0);
+      p.stateTimer -= dt;
+      if (p.stateTimer <= 0) { p.state = 'flee'; p.fleeTimer = 5.0; }
+    } else if (p.state === 'flee' || p.fleeTimer > 0) {
       p.fleeTimer -= dt;
+      moveSpd = 6.6;
       p.setAnim('run', 1.15);
-      if (p.fleeTimer <= 0 && p.temporary) { scene.remove(p.mesh); peds.splice(i, 1); continue; }
+      if (p.fleeTimer <= 0) {
+        if (p.temporary) { scene.remove(p.mesh); peds.splice(i, 1); continue; }
+        p.state = p.role === 'vendor' ? 'vendor' : 'walk';
+      }
+    } else if (p.state === 'chat') {
+      gesture = 'chat';
+      p.setAnim('idle', 1.0);
+      p.stateTimer -= dt;
+      if (p.stateTimer <= 0) { p.state = p.role === 'vendor' ? 'vendor' : 'walk'; p.chatPartner = null; }
+    } else if (p.state === 'vendor') {
+      gesture = Math.sin(time + i) > 0.3 ? 'chat' : 'none';
+      p.setAnim('idle', 1.0);
+      if (distToPlayer < 12 && p.speechTimer <= 0 && Math.random() < dt * 0.25) {
+        p.speechText = '충칭 샤오미엔 ¥60 · [V] 구매!';
+        p.speechTimer = 4.0;
+      }
     } else {
-      p.setAnim('walk', 0.85);
+      // Casual sidewalk stroll + organic NPC-to-NPC social chatting!
+      moveSpd = p.speed;
+      p.setAnim('walk', 0.88);
       p.turnTimer -= dt;
       if (p.turnTimer <= 0) {
-        p.turnTimer = 3 + Math.random() * 6;
+        p.turnTimer = 3.5 + Math.random() * 5.5;
         const a = Math.random() * Math.PI * 2;
         p.dirX = Math.cos(a); p.dirZ = Math.sin(a);
       }
-    }
-
-    const spd = p.fleeTimer > 0 ? 6.8 : p.speed;
-    p.x += p.dirX * spd * dt;
-    p.z += p.dirZ * spd * dt;
-
-    for (const b of city.colliders) {
-      if (p.x > b.minX - 0.5 && p.x < b.maxX + 0.5 && p.z > b.minZ - 0.5 && p.z < b.maxZ + 0.5) {
-        p.dirX = -p.dirX; p.dirZ = -p.dirZ;
-        p.x += p.dirX * 1.2; p.z += p.dirZ * 1.2;
+      // Look for another strolling citizen nearby to stop and chat!
+      if (Math.random() < dt * 0.14) {
+        for (let j = i - 1; j >= 0; j--) {
+          const o = peds[j];
+          if (o.state === 'walk' && Math.hypot(o.x - p.x, o.z - p.z) < 2.8) {
+            const dx = o.x - p.x, dz = o.z - p.z;
+            const d = Math.hypot(dx, dz) || 1;
+            p.state = 'chat'; o.state = 'chat';
+            p.stateTimer = o.stateTimer = 4.5 + Math.random() * 3;
+            p.dirX = dx / d; p.dirZ = dz / d;
+            o.dirX = -dx / d; o.dirZ = -dz / d;
+            p.speechText = CITIZEN_CHAT_LINES[Math.floor(Math.random() * CITIZEN_CHAT_LINES.length)];
+            p.speechTimer = 4.0;
+            break;
+          }
+        }
       }
     }
-    const bound = city.worldHalf - 5;
-    if (Math.abs(p.x) > bound) { p.dirX = -p.dirX; p.x = Math.sign(p.x) * bound; }
-    if (Math.abs(p.z) > bound) { p.dirZ = -p.dirZ; p.z = Math.sign(p.z) * bound; }
+
+    if (moveSpd > 0) {
+      p.x += p.dirX * moveSpd * dt;
+      p.z += p.dirZ * moveSpd * dt;
+      for (const b of city.colliders) {
+        if (p.x > b.minX - 0.5 && p.x < b.maxX + 0.5 && p.z > b.minZ - 0.5 && p.z < b.maxZ + 0.5) {
+          p.dirX = -p.dirX; p.dirZ = -p.dirZ;
+          p.x += p.dirX * 1.1; p.z += p.dirZ * 1.1;
+        }
+      }
+    }
 
     if (p.hitCooldown <= 0) {
       for (const v of vehicles) {
@@ -653,29 +966,42 @@ export function updatePedestrians(peds, dt, vehicles, city, scene, onPedHit) {
         const dz = p.z - v.z;
         const dSq = dx * dx + dz * dz;
         if (dSq < (v.radius + 0.6) ** 2 && Math.abs(v.speed) > 4.5) {
-          p.knockedTimer = 5.5; p.hitCooldown = 6;
+          p.knockedTimer = 6.0; p.collapseAnim = 0.01; p.hitCooldown = 6.5;
           if (onPedHit && v.driverType === 'player') onPedHit(p, v);
           break;
-        } else if (dSq < 64 && Math.abs(v.speed) > 16) {
+        } else if (dSq < 64 && Math.abs(v.speed) > 16 && p.state !== 'flee') {
           const d = Math.sqrt(dSq) || 1;
           p.dirX = dx / d; p.dirZ = dz / d;
-          p.fleeTimer = 3.5;
+          p.state = 'flee'; p.fleeTimer = 3.5;
         }
       }
     }
 
     if (p.mesh.visible) {
       p.mixer.update(dt);
-      if (p.hitFlinch > 0.01) applyCombatBonePose(p.bones, { flinch: p.hitFlinch });
+      applyCombatBonePose(p.bones, {
+        flinch: p.hitFlinch,
+        npcGesture: gesture,
+        gestureTime: time + i * 1.3,
+        meleePhase: p.state === 'fight' && p.attackCooldown > 0.9 ? (1.25 - p.attackCooldown) / 0.35 : 0,
+        meleeStep: 0,
+      });
     }
     p.mesh.position.set(p.x, SIDEWALK_HEIGHT, p.z);
     p.mesh.rotation.y = Math.atan2(p.dirX, p.dirZ);
   }
 }
 
-function pickSidewalkSpot(city) {
-  const rc = city.roadCenters[1 + Math.floor(Math.random() * (city.roadCenters.length - 2))];
+export function pickSidewalkSpotAround(cx, cz, minDist = 20, maxDist = 68) {
+  const a = Math.random() * Math.PI * 2;
+  const r = minDist + Math.random() * (maxDist - minDist);
+  const rawX = cx + Math.cos(a) * r;
+  const rawZ = cz + Math.sin(a) * r;
+  // Snap cleanly onto a sidewalk edge next to nearest 76m avenue
+  const nearestRoadX = Math.round(rawX / CELL_STRIDE) * CELL_STRIDE;
+  const nearestRoadZ = Math.round(rawZ / CELL_STRIDE) * CELL_STRIDE;
   const side = Math.random() < 0.5 ? -1 : 1;
-  const along = (Math.random() * 2 - 1) * (city.worldHalf - 35);
-  return Math.random() < 0.5 ? { x: rc + side * 13.5, z: along } : { x: along, z: rc + side * 13.5 };
+  return Math.random() < 0.5
+    ? { x: nearestRoadX + side * 13.5, z: rawZ }
+    : { x: rawX, z: nearestRoadZ + side * 13.5 };
 }

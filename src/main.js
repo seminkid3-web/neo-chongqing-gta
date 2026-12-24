@@ -26,6 +26,7 @@ import {
   spawnFleeingPed,
   panicNearbyPedestrians,
   damagePedestrian,
+  interactWithNpc,
   updatePedestrians,
 } from './engine/player.js';
 import { createPoliceSystem } from './engine/police.js';
@@ -211,6 +212,7 @@ let sceneDrawCalls = 0;
 let sceneTriangles = 0;
 let shadowInitialized = false;
 let jumpRequested = false;
+let hitstopTimer = 0;
 
 // Reusable raycast / aiming vectors (zero GC inside animate!)
 const aimOrigin = new THREE.Vector3();
@@ -249,9 +251,8 @@ async function boot() {
       props: assets.props,
       sprites,
       wetRoad,
+      physics,
     });
-
-    if (physics) physics.addCityColliders(city.colliders, city.ramps, city.worldHalf);
 
     effects = createEffectsSystem(scene, sprites);
     audio = createAudioEngine();
@@ -319,6 +320,15 @@ async function boot() {
           const wid = action.split(':')[1];
           if (!player.switchWeapon(wid)) {
             hud.showNotification('구룡 흑시장 무기 상점(賽博軍火)에서 구매할 수 있습니다');
+          }
+        } else if (action.startsWith('npc:')) {
+          if (!player.vehicle) {
+            const npc = findNearestNpc(4.6);
+            if (npc) {
+              interactWithNpc(npc, action.split(':')[1], player, police, effects, audio, hud);
+            } else {
+              hud.showNotification('근처에 대화할 시민이나 상인이 없습니다');
+            }
           }
         }
       },
@@ -452,9 +462,22 @@ window.__GAME_STATS__ = () => ({
   weapon: player?.currentWeapon || null,
   isAds: !!player?.isAds,
   footCops: police?.getFootCops()?.length || 0,
+  activeChunks: city?.getActiveChunkCount?.() || 0,
   fps: Math.round(fps),
 });
 window.__SET_PAUSED__ = (v) => { isPaused = !!v; };
+
+function findNearestNpc(maxDist = 4.2) {
+  if (!player) return null;
+  let best = null, bestD = maxDist;
+  for (let i = 0; i < peds.length; i++) {
+    const p = peds[i];
+    if (!p || p.dead || p.knockedTimer > 0) continue;
+    const d = Math.hypot(p.x - player.x, p.z - player.z);
+    if (d < bestD) { bestD = d; best = p; }
+  }
+  return best;
+}
 
 function findNearestVehicle(maxDist = 5.6) {
   let best = null, bestD = maxDist;
@@ -501,10 +524,11 @@ function handleInteractOrVehicle() {
   if (!near) return;
   if (near.driverType === 'civilian' || near.driverType === 'police') {
     const wasPolice = near.driverType === 'police' || near.spec.isPolice;
-    peds.push(spawnFleeingPed(scene, assets, near.x + Math.cos(near.heading) * 2.4, near.z - Math.sin(near.heading) * 2.4, Math.cos(near.heading), -Math.sin(near.heading)));
+    const tough = !wasPolice && Math.random() < 0.35;
+    peds.push(spawnFleeingPed(scene, assets, near.x + Math.cos(near.heading) * 2.4, near.z - Math.sin(near.heading) * 2.4, Math.cos(near.heading), -Math.sin(near.heading), tough));
     police.addHeat(wasPolice ? 110 : 48);
     player.cash += wasPolice ? 0 : 120;
-    hud.showNotification(wasPolice ? '공안 차량 탈취! 수배 +2★' : '차량 탈취! 수배 +1★');
+    hud.showNotification(wasPolice ? '공안 차량 탈취! 수배 +2★' : tough ? '차량 탈취! 격분한 운전자가 반격합니다!' : '차량 탈취! 수배 +1★');
   }
   player.vehicle = near;
   player.isAds = false;
@@ -667,6 +691,7 @@ function handleMeleeAttack() {
     effects.addShake(triggered.step === 2 ? 0.24 : 0.14);
     hud.flashHitmarker(killed);
     audio.playHitmarker(killed);
+    hitstopTimer = killed || triggered.step === 2 ? 0.038 : 0.022;
   }
 }
 
@@ -776,6 +801,7 @@ function handleFire() {
   if (anyHit) {
     hud.flashHitmarker(anyKill);
     audio.playHitmarker(anyKill);
+    if (anyKill) hitstopTimer = 0.035;
   }
   if (player.ammoInMag[spec.id] === 0 && (player.ammoReserve[spec.id] || 0) > 0) {
     player.startReload();
@@ -1033,7 +1059,7 @@ function animate(now) {
     }
   }
 
-  city.update(dt, time);
+  city.update(dt, time, player ? player.x : 0, player ? player.z : 0);
 
   if (gameState === 'title') {
     const a = time * 0.24;
@@ -1049,6 +1075,13 @@ function animate(now) {
   let boostAmt = 0;
 
   if (gameState === 'playing') {
+    if (hitstopTimer > 0) {
+      hitstopTimer = Math.max(0, hitstopTimer - dt);
+      skyDome.update(time, camera.position);
+      renderFrame(time, 0);
+      return;
+    }
+
     if (garageCooldown > 0) garageCooldown -= dt;
 
     if (player.vehicle) {
@@ -1078,7 +1111,7 @@ function animate(now) {
       carHeadSpot.target.position.set(v.x + fx * 22, v.y, v.z + fz * 22);
       carHeadSpot.target.updateMatrixWorld();
 
-      if (garageCooldown <= 0 && Math.hypot(v.x - city.garagePos.x, v.z - city.garagePos.z) < city.garageRadius) {
+      if (garageCooldown <= 0 && city.isNearAnyGarage(v.x, v.z)) {
         v.hp = v.maxHp; v.nitro = 100;
         const cols = [0xc8102e, 0x00b8d9, 0x1098c4, 0xf59f00, 0xe8edf5, 0x0b2545];
         v.repaint(cols[Math.floor(Math.random() * cols.length)]);
@@ -1091,7 +1124,7 @@ function animate(now) {
       const fInput = controls.getFootInput();
       const spec = player.getWeaponSpec();
 
-      // Compute exact 3D crosshair aim world point BEFORE posing player/gun & laser sight!
+      // Compute exact 3D crosshair aim world point BEFORE posing player & weapon
       const aimRes = raycastAim(spec.isGun ? spec.range : 25, 0);
       currentAimHit = aimRes.hit;
       aimWorldPoint.set(aimRes.endX, aimRes.endY, aimRes.endZ);
@@ -1099,15 +1132,8 @@ function animate(now) {
       updatePlayerOnFoot(player, fInput.moveX, fInput.moveZ, fInput.sprint, jumpRequested, dt, camYaw, camPitch, aimWorldPoint, city, physics);
       jumpRequested = false;
 
-      // Real-time 3D Laser Aim Sight from weapon muzzle tip -> exact crosshair impact point!
-      const showLaser = spec.isGun && (player.isAds || player.aimHoldTimer > 0 || fInput.firing);
-      if (showLaser) {
-        player.getMuzzleWorldPos(muzzlePos);
-        const lockedTarget = currentAimHit && ['cop', 'rogue', 'drone', 'ped', 'vehicle', 'prop'].includes(currentAimHit.kind);
-        effects.updateAimLaser(true, muzzlePos, aimWorldPoint, lockedTarget);
-      } else {
-        effects.updateAimLaser(false);
-      }
+      // Clean shipped-game aiming (no unnatural floating laser stick!)
+      effects.updateAimLaser(false);
 
       if (fInput.firing) handleFire();
     }
@@ -1115,6 +1141,21 @@ function animate(now) {
     for (const v of vehicles) {
       if (v === player.vehicle || v.driverType === 'police' || v.destroyed) continue;
       if (v.driverType === 'civilian') {
+        if (Math.hypot(v.x - player.x, v.z - player.z) > 138) {
+          const rp = city.getRandomRoadPointAround(player.x, player.z, 64, 118);
+          const laneOff = 3.2;
+          const nx = rp.x + (rp.dirZ !== 0 ? (rp.dirZ > 0 ? laneOff : -laneOff) : 0);
+          const nz = rp.z + (rp.dirX !== 0 ? (rp.dirX > 0 ? -laneOff : laneOff) : 0);
+          const nh = Math.atan2(rp.dirX, rp.dirZ);
+          v.x = nx; v.y = 0; v.z = nz; v.heading = nh; v.speed = 11;
+          v.vx = rp.dirX * 11; v.vy = 0; v.vz = rp.dirZ * 11;
+          v.aiDirX = rp.dirX; v.aiDirZ = rp.dirZ; v.aiTurnCooldown = 1.2; v.panicTimer = 0;
+          if (v.phys?.body) {
+            v.phys.body.setTranslation({ x: nx, y: 0.55, z: nz }, true);
+            v.phys.body.setRotation({ x: 0, y: Math.sin(nh * 0.5), z: 0, w: Math.cos(nh * 0.5) }, true);
+            v.phys.body.setLinvel({ x: v.vx, y: 0, z: v.vz }, true);
+          }
+        }
         updateVehiclePhysics(v, computeTrafficInput(v, dt, city, { x: player.x, z: player.z }, vehicles), dt, city, effects, false);
       } else {
         updateVehiclePhysics(v, { throttle: 0, brake: 0.2, steer: 0 }, dt, city, effects, false);
@@ -1145,15 +1186,19 @@ function animate(now) {
       }
     }
 
-    updatePedestrians(peds, dt, vehicles, city, scene, (_ped, veh) => {
-      if (veh.driverType === 'player') { police.addHeat(38); player.cash += 40; effects.addShake(0.18); }
-    });
-
     const onPlayerShot = (dmg) => {
       player.damage(dmg);
       effects.addShake(0.2);
       if (player.hp <= 0) triggerEndState('wasted');
     };
+
+    updatePedestrians(
+      peds, dt, time, player, vehicles, city, scene, police, effects, audio,
+      (_ped, veh) => {
+        if (veh.driverType === 'player') { police.addHeat(38); player.cash += 40; effects.addShake(0.18); }
+      },
+      onPlayerShot
+    );
 
     police.update(dt, time, player, vehicles, effects, audio, () => triggerEndState('busted'), onPlayerShot);
     missions.update(dt, time, player, police, effects, audio, hud, onPlayerShot);
@@ -1255,15 +1300,19 @@ function animate(now) {
     sunLight.target.updateMatrixWorld();
 
     const aimLocked = !player.vehicle && currentAimHit && ['cop', 'rogue', 'drone', 'ped', 'vehicle', 'prop'].includes(currentAimHit.kind);
+    const nearbyNpc = !player.vehicle ? findNearestNpc(4.2) : null;
     hud.update(
       dt, time, player, vehicles, police,
       !player.vehicle ? findNearestVehicle(5.8) : null,
       isNearArmory(),
+      nearbyNpc,
       getDistrictName(player.x, player.z),
       fps,
       aimLocked,
       missions.getActiveObjective(),
-      missions.getRogues()
+      missions.getRogues(),
+      camera,
+      peds
     );
   }
 

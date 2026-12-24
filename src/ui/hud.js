@@ -1,6 +1,11 @@
+import * as THREE from 'three';
+
+const _proj = new THREE.Vector3();
+
 /**
- * GTA 6-style Korean HUD + Live Rotating Minimap Radar (with Cyber Garage, Cyber Armory,
- * Foot Police, Rogues, and Mission GPS Waypoint) + Dynamic Crosshair & Hitmarker + Weapon Readout!
+ * GTA 6-style Korean HUD + Live Rotating Minimap Radar (Chunk-Streamed 1.82km Megacity) +
+ * Clean Minimalist Center-Dot Crosshair + Hitmarker + Floating NPC Speech Bubbles +
+ * Quick Player-to-NPC Interaction Bar!
  */
 export function createHUD(city) {
   const elCash = document.getElementById('hud-cash');
@@ -27,7 +32,22 @@ export function createHUD(city) {
   const elMissionBanner = document.getElementById('mission-banner');
   const elMissionTitle = document.getElementById('mission-title');
   const elMissionDetail = document.getElementById('mission-detail');
+  const elNpcBar = document.getElementById('npc-interact-bar');
+  const elNpcName = document.getElementById('npc-target-name');
+  const elBtnNpcBuy = document.getElementById('btn-npc-buy');
+  const elSpeechLayer = document.getElementById('speech-layer');
   const weaponSlotBtns = document.querySelectorAll('.w-slot');
+
+  // Pre-allocated pool of 4 DOM speech bubbles (zero GC churn!)
+  const speechPool = [];
+  if (elSpeechLayer) {
+    for (let i = 0; i < 4; i++) {
+      const div = document.createElement('div');
+      div.className = 'speech-bubble hidden';
+      elSpeechLayer.appendChild(div);
+      speechPool.push(div);
+    }
+  }
 
   const radarCanvas = document.getElementById('minimap-canvas');
   const rctx = radarCanvas ? radarCanvas.getContext('2d') : null;
@@ -41,6 +61,35 @@ export function createHUD(city) {
     hitmarkerTimer = isKill ? 0.24 : 0.14;
     elHitmarker.classList.remove('hidden');
     elHitmarker.classList.toggle('kill', isKill);
+  }
+
+  function updateSpeechBubbles(camera, peds) {
+    if (!speechPool.length || !camera || !peds) return;
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    let used = 0;
+    for (let i = 0; i < peds.length && used < speechPool.length; i++) {
+      const p = peds[i];
+      if (p.knockedTimer > 0 || p.speechTimer <= 0 || !p.speechText || !p.mesh.visible) continue;
+      _proj.set(p.x, 2.25, p.z);
+      if (_proj.distanceToSquared(camera.position) > 36 * 36) continue;
+      _proj.project(camera);
+      if (_proj.z > 1) continue;
+      const sx = (_proj.x * 0.5 + 0.5) * W;
+      const sy = (-_proj.y * 0.5 + 0.5) * H;
+      if (sx < 40 || sx > W - 40 || sy < 40 || sy > H - 40) continue;
+
+      const el = speechPool[used++];
+      el.textContent = p.speechText;
+      el.style.left = `${sx.toFixed(0)}px`;
+      el.style.top = `${sy.toFixed(0)}px`;
+      el.classList.remove('hidden');
+      el.classList.toggle('alert', p.state === 'call_police' || p.state === 'fight' || p.state === 'flee' || p.state === 'cower');
+      el.classList.toggle('vendor', p.role === 'vendor');
+    }
+    for (let j = used; j < speechPool.length; j++) {
+      speechPool[j].classList.add('hidden');
+    }
   }
 
   function drawMinimap(time, player, vehicles, police, missionObj, rogues) {
@@ -67,21 +116,26 @@ export function createHUD(city) {
     rctx.translate(cx, cy);
     rctx.rotate(heading - Math.PI);
 
-    // Roads
+    // Draw only nearby roads within radar view radius (fast across 1.82km world!)
     rctx.fillStyle = '#1e2a3d';
     const rHalf = 11 * scale;
-    const worldSpan = city.worldHalf * 2 * scale;
+    const span = 260 * scale;
     for (const rc of city.roadCenters) {
-      const rx = (rc - px) * scale;
-      const rz = (rc - pz) * scale;
-      rctx.fillRect(rx - rHalf, (-city.worldHalf - pz) * scale, rHalf * 2, worldSpan);
-      rctx.fillRect((-city.worldHalf - px) * scale, rz - rHalf, worldSpan, rHalf * 2);
+      if (Math.abs(rc - px) < 150) {
+        const rx = (rc - px) * scale;
+        rctx.fillRect(rx - rHalf, -span, rHalf * 2, span * 2);
+      }
+      if (Math.abs(rc - pz) < 150) {
+        const rz = (rc - pz) * scale;
+        rctx.fillRect(-span, rz - rHalf, span * 2, rHalf * 2);
+      }
     }
 
-    // Building footprints (Cyber Garage = green, Cyber Armory = amber)
+    // Active chunk building footprints
     for (const b of city.buildingRects) {
       const bx = (b.minX - px) * scale;
       const bz = (b.minZ - pz) * scale;
+      if (Math.abs(bx) > cx + 40 || Math.abs(bz) > cy + 40) continue;
       const bw = (b.maxX - b.minX) * scale;
       const bd = (b.maxZ - b.minZ) * scale;
       if (b.isGarage) {
@@ -102,7 +156,7 @@ export function createHUD(city) {
       }
     }
 
-    // Garage & Armory beacons
+    // Primary Garage & Armory beacons
     const gx = (city.garagePos.x - px) * scale;
     const gz = (city.garagePos.z - pz) * scale;
     rctx.fillStyle = '#00ffaa';
@@ -126,7 +180,6 @@ export function createHUD(city) {
       rctx.fillRect(vx - 2, vz - 2, 4, 4);
     }
 
-    // Police vehicles & vision cones
     const flashRed = Math.sin(time * 14) > 0;
     for (const pv of police.getPoliceVehicles()) {
       const vx = (pv.x - px) * scale;
@@ -146,7 +199,6 @@ export function createHUD(city) {
       rctx.beginPath(); rctx.arc(vx, vz, 4.2, 0, Math.PI * 2); rctx.fill();
     }
 
-    // Foot police officers
     for (const fc of police.getFootCops()) {
       if (fc.dead) continue;
       const fx = (fc.x - px) * scale;
@@ -155,7 +207,6 @@ export function createHUD(city) {
       rctx.beginPath(); rctx.arc(fx, fz, 3.0, 0, Math.PI * 2); rctx.fill();
     }
 
-    // Police drones
     for (const dr of police.getDrones()) {
       const dx = (dr.x - px) * scale;
       const dz = (dr.z - pz) * scale;
@@ -164,7 +215,6 @@ export function createHUD(city) {
       rctx.beginPath(); rctx.arc(dx, dz, 6, 0, Math.PI * 2); rctx.stroke();
     }
 
-    // Mission rogues (amber dots)
     if (rogues) {
       for (const r of rogues) {
         if (r.dead) continue;
@@ -175,7 +225,6 @@ export function createHUD(city) {
       }
     }
 
-    // Active Mission GPS Waypoint (clamped to radar edge if far away!)
     if (missionObj) {
       let mx = (missionObj.x - px) * scale;
       let mz = (missionObj.z - pz) * scale;
@@ -196,7 +245,6 @@ export function createHUD(city) {
 
     rctx.restore();
 
-    // Player center arrow
     rctx.save();
     rctx.translate(cx, cy);
     rctx.fillStyle = '#00f0ff';
@@ -217,7 +265,7 @@ export function createHUD(city) {
     rctx.stroke();
   }
 
-  function update(dt, time, player, vehicles, police, nearbyVehicle, nearArmory, district, fps, aimLocked, missionObj, rogues) {
+  function update(dt, time, player, vehicles, police, nearbyVehicle, nearArmory, nearbyNpc, district, fps, aimLocked, missionObj, rogues, camera, peds) {
     if (elCash) elCash.textContent = `¥${player.cash.toLocaleString()}`;
     if (elHpFill) elHpFill.style.width = `${Math.max(0, (player.hp / player.maxHp) * 100)}%`;
     if (elArmorFill) elArmorFill.style.width = `${Math.max(0, (player.armor / player.maxArmor) * 100)}%`;
@@ -227,7 +275,6 @@ export function createHUD(city) {
       if (hitmarkerTimer <= 0 && elHitmarker) elHitmarker.classList.add('hidden');
     }
 
-    // Dynamic TPS Crosshair
     if (elCrosshair) {
       const spec = player.getWeaponSpec();
       const showCh = !player.vehicle && (spec.isGun || player.isAds);
@@ -235,14 +282,13 @@ export function createHUD(city) {
       if (showCh) {
         elCrosshair.classList.toggle('locked', !!aimLocked);
         elCrosshair.classList.toggle('ads', !!player.isAds);
-        const gapPx = (player.isAds ? 4 : 7) + Math.round(player.recoil * 14);
+        const gapPx = (player.isAds ? 4 : 6) + Math.round(player.recoil * 12);
         elCrosshair.style.setProperty('--gap', `${gapPx}px`);
       }
     }
 
     if (elBtnAim) elBtnAim.classList.toggle('toggled', !!player.isAds);
 
-    // Weapon & Ammo readout
     const wSpec = player.getWeaponSpec();
     if (elWeaponName) elWeaponName.textContent = wSpec.koName;
     if (elAmmoNums) {
@@ -256,7 +302,16 @@ export function createHUD(city) {
       b.classList.toggle('locked', !player.ownedWeapons.has(wid));
     });
 
-    // Mission objective banner
+    // Quick NPC Interaction Bar
+    if (elNpcBar) {
+      const showNpc = !player.vehicle && !!nearbyNpc;
+      elNpcBar.classList.toggle('hidden', !showNpc);
+      if (showNpc) {
+        if (elNpcName) elNpcName.textContent = nearbyNpc.name || '신충칭 시민';
+        if (elBtnNpcBuy) elBtnNpcBuy.classList.toggle('hidden', nearbyNpc.role !== 'vendor');
+      }
+    }
+
     if (elMissionBanner) {
       elMissionBanner.classList.toggle('hidden', !missionObj);
       if (missionObj) {
@@ -265,7 +320,6 @@ export function createHUD(city) {
       }
     }
 
-    // Wanted Stars
     const stars = police.getStars();
     const seen = police.isSeen();
     if (elStars) {
@@ -321,7 +375,6 @@ export function createHUD(city) {
       if (toastTimer <= 0 && elDistrict) elDistrict.classList.remove('show');
     }
 
-    // Contextual Carjack / Enter / Armory Shop prompt
     const canArmory = !player.vehicle && !!nearArmory;
     const canEnter = !player.vehicle && !canArmory && !!nearbyVehicle;
     if (elBtnEnter) {
@@ -344,6 +397,7 @@ export function createHUD(city) {
 
     if (elFps) elFps.textContent = `${Math.round(fps)} FPS`;
 
+    updateSpeechBubbles(camera, peds);
     drawMinimap(time, player, vehicles, police, missionObj, rogues);
   }
 

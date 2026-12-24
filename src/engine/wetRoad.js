@@ -41,6 +41,11 @@ export function createWetRoadReflection(renderer, scene, planeY = 0.02) {
     if (mesh && !hiddenMeshes.includes(mesh)) hiddenMeshes.push(mesh);
   }
 
+  function unregisterRoadMesh(mesh) {
+    const idx = hiddenMeshes.indexOf(mesh);
+    if (idx >= 0) hiddenMeshes.splice(idx, 1);
+  }
+
   function registerReflectionHidden(mesh) {
     if (mesh && !hiddenMeshes.includes(mesh)) hiddenMeshes.push(mesh);
   }
@@ -188,6 +193,7 @@ export function createWetRoadReflection(renderer, scene, planeY = 0.02) {
   return {
     uniforms,
     registerRoadMesh,
+    unregisterRoadMesh,
     registerReflectionHidden,
     applyWetReflectionShader,
     render,

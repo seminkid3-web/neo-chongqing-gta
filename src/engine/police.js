@@ -357,8 +357,11 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
       const c = footCops[i];
       if (c.dead) {
         c.deadTimer -= dt;
-        c.mesh.rotation.x = Math.PI * 0.48;
-        c.mesh.position.y = 0.26;
+        c.deadBlend = Math.min(1, (c.deadBlend || 0) + dt * 3.4);
+        const fall = c.deadBlend * c.deadBlend;
+        c.mesh.rotation.x = THREE.MathUtils.lerp(0, Math.PI * 0.47, fall);
+        c.mesh.position.y = THREE.MathUtils.lerp(c.mesh.position.y, 0.24, Math.min(1, dt * 8));
+        applyCombatBonePose(c.bones, { deadBlend: c.deadBlend });
         if (c.deadTimer <= 0) {
           scene.remove(c.mesh);
           footCops.splice(i, 1);
@@ -418,9 +421,9 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
         flinch: c.hitFlinch,
       });
 
-      const modX = Math.abs(((c.x + 38) % 76 + 76) % 76 - 38);
-      const modZ = Math.abs(((c.z + 38) % 76 + 76) % 76 - 38);
-      const cy = modX < 27 && modZ < 27 ? SIDEWALK_HEIGHT : 0;
+      const localX = ((c.x % 76) + 76) % 76;
+      const localZ = ((c.z % 76) + 76) % 76;
+      const cy = localX > 11 && localX < 65 && localZ > 11 && localZ < 65 ? SIDEWALK_HEIGHT : 0;
       c.mesh.position.set(c.x, cy, c.z);
       c.mesh.rotation.y = c.heading;
 

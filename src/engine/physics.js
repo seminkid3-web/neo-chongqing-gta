@@ -1,7 +1,7 @@
 /**
- * Real Rapier3D WASM Physics Engine Integration for Neo-Chongqing 2089.
- * Dynamically imported so the 4.2MB WASM payload splits out of the initial JS bundle
- * and the loading progress bar renders instantaneously (<0.3s)!
+ * Real Rapier3D WASM Physics Engine with Dynamic World-Chunk Collider Streaming.
+ * Supports attaching and detaching city chunk static colliders on the fly as the
+ * player explores the 1.82 km x 1.82 km Neo-Chongqing megacity — zero memory leaks!
  */
 export async function createPhysicsWorld() {
   const mod = await import('@dimforge/rapier3d-compat');
@@ -9,58 +9,24 @@ export async function createPhysicsWorld() {
   await RAPIER.init();
   const world = new RAPIER.World({ x: 0.0, y: -22.0, z: 0.0 });
 
-  // Fixed infinite ground slab at y = 0
+  // Fixed infinite ground slab at y = 0 (covers full 2km+ megacity)
   const groundBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
   world.createCollider(
-    RAPIER.ColliderDesc.cuboid(600, 0.5, 600).setTranslation(0, -0.5, 0).setFriction(0.75),
+    RAPIER.ColliderDesc.cuboid(1400, 0.5, 1400).setTranslation(0, -0.5, 0).setFriction(0.75),
     groundBody
   );
+
+  // Shared fixed body for world boundaries + per-chunk collider tracking
+  const staticBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+  const chunkColliderMap = new Map();
 
   // Smooth kinematic character controller for on-foot protagonist
   const charController = world.createCharacterController(0.08);
   charController.enableAutostep(0.35, 0.25, true);
   charController.setApplyImpulsesToDynamicBodies(false);
 
-  function addCityColliders(colliders, ramps, worldHalf) {
-    const staticBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
-
-    for (const b of colliders) {
-      const cx = (b.minX + b.maxX) * 0.5;
-      const cz = (b.minZ + b.maxZ) * 0.5;
-      const hx = (b.maxX - b.minX) * 0.5;
-      const hz = (b.maxZ - b.minZ) * 0.5;
-      const hy = Math.max(2, (b.maxY || 20) * 0.5);
-      world.createCollider(
-        RAPIER.ColliderDesc.cuboid(hx, hy, hz).setTranslation(cx, hy, cz).setFriction(0.2).setRestitution(0.25),
-        staticBody
-      );
-    }
-
-    // Sloped stunt jump ramps
-    for (const r of ramps) {
-      const slopeLen = Math.hypot(r.length, r.height);
-      const pitch = -Math.atan2(r.height, r.length);
-      const yaw = Math.atan2(r.dirX, r.dirZ);
-      const cy = Math.cos(yaw * 0.5), sy = Math.sin(yaw * 0.5);
-      const cp = Math.cos(pitch * 0.5), sp = Math.sin(pitch * 0.5);
-      // Quaternion qY * qX
-      const q = {
-        x: cy * sp,
-        y: sy * cp,
-        z: -sy * sp,
-        w: cy * cp,
-      };
-      world.createCollider(
-        RAPIER.ColliderDesc.cuboid(r.width * 0.5, 0.18, slopeLen * 0.5)
-          .setTranslation(r.cx, r.height * 0.5, r.cz)
-          .setRotation(q)
-          .setFriction(0.6),
-        staticBody
-      );
-    }
-
-    // Outer world boundary walls
-    const wallH = 12;
+  function addWorldBounds(worldHalf) {
+    const wallH = 14;
     const wh = worldHalf;
     const walls = [
       [0, wallH, -wh, wh + 4, wallH, 2],
@@ -76,6 +42,54 @@ export async function createPhysicsWorld() {
     }
   }
 
+  function addChunkColliders(chunkKey, colliders, ramps) {
+    if (chunkColliderMap.has(chunkKey)) return;
+    const handles = [];
+
+    for (const b of colliders) {
+      const cx = (b.minX + b.maxX) * 0.5;
+      const cz = (b.minZ + b.maxZ) * 0.5;
+      const hx = Math.max(0.2, (b.maxX - b.minX) * 0.5);
+      const hz = Math.max(0.2, (b.maxZ - b.minZ) * 0.5);
+      const hy = Math.max(2, (b.maxY || 20) * 0.5);
+      const col = world.createCollider(
+        RAPIER.ColliderDesc.cuboid(hx, hy, hz).setTranslation(cx, hy, cz).setFriction(0.2).setRestitution(0.25),
+        staticBody
+      );
+      handles.push(col);
+    }
+
+    for (const r of ramps) {
+      const slopeLen = Math.hypot(r.length, r.height);
+      const pitch = -Math.atan2(r.height, r.length);
+      const yaw = Math.atan2(r.dirX, r.dirZ);
+      const cy = Math.cos(yaw * 0.5), sy = Math.sin(yaw * 0.5);
+      const cp = Math.cos(pitch * 0.5), sp = Math.sin(pitch * 0.5);
+      const q = { x: cy * sp, y: sy * cp, z: -sy * sp, w: cy * cp };
+      const col = world.createCollider(
+        RAPIER.ColliderDesc.cuboid(r.width * 0.5, 0.18, slopeLen * 0.5)
+          .setTranslation(r.cx, r.height * 0.5, r.cz)
+          .setRotation(q)
+          .setFriction(0.6),
+        staticBody
+      );
+      handles.push(col);
+    }
+
+    chunkColliderMap.set(chunkKey, handles);
+  }
+
+  function removeChunkColliders(chunkKey) {
+    const handles = chunkColliderMap.get(chunkKey);
+    if (!handles) return;
+    for (const col of handles) {
+      try {
+        world.removeCollider(col, false);
+      } catch { /* ignore */ }
+    }
+    chunkColliderMap.delete(chunkKey);
+  }
+
   function createVehicleBody(x, y, z, heading, spec) {
     const cy = Math.cos(heading * 0.5);
     const sy = Math.sin(heading * 0.5);
@@ -84,7 +98,7 @@ export async function createPhysicsWorld() {
       .setRotation({ x: 0, y: sy, z: 0, w: cy })
       .setLinearDamping(0.35)
       .setAngularDamping(2.8)
-      .enabledRotations(false, true, false); // Keep cars planted upright like GTA arcade-sim!
+      .enabledRotations(false, true, false);
 
     const body = world.createRigidBody(bodyDesc);
     const collider = world.createCollider(
@@ -126,7 +140,9 @@ export async function createPhysicsWorld() {
   return {
     RAPIER,
     world,
-    addCityColliders,
+    addWorldBounds,
+    addChunkColliders,
+    removeChunkColliders,
     createVehicleBody,
     createCharacterCollider,
     moveCharacter,

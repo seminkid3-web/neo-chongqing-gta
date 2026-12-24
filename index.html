@@ -92,9 +92,20 @@
       </div>
     </div>
 
+    <!-- Floating World-Space NPC Speech Bubbles -->
+    <div id="speech-layer"></div>
+
     <!-- Center Toast: District Name / Notifications -->
     <div id="district-toast"></div>
     <div id="context-prompt" class="hidden"></div>
+
+    <!-- Quick Player-to-NPC Interaction Bar (appears near any NPC) -->
+    <div id="npc-interact-bar" class="hidden">
+      <span id="npc-target-name" class="npc-tag">신충칭 시민</span>
+      <button id="btn-npc-greet" class="npc-act">인사/정보 [G]</button>
+      <button id="btn-npc-provoke" class="npc-act danger">협박/도발 [B]</button>
+      <button id="btn-npc-buy" class="npc-act buy hidden">국수 ¥60 [V]</button>
+    </div>
 
     <!-- On-Foot Weapon Switcher & Ammo Readout -->
     <div id="weapon-cluster">

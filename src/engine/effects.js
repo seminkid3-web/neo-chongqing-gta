@@ -182,11 +182,21 @@ export function createEffectsSystem(scene, sprites) {
   }
 
   function spawnMuzzleFlash(x, y, z, colorHex = 0xfff0b8, scale = 0.95) {
-    acquireSprite(muzzleMatShared, x, y, z, 0, 0.2, 0, scale, -4.5, 0.065);
+    acquireSprite(muzzleMatShared, x, y, z, 0, 0.2, 0, scale, -5.0, 0.055);
+    acquireSprite(smokeMatShared, x, y + 0.08, z, (Math.random() - 0.5) * 0.6, 0.9, (Math.random() - 0.5) * 0.6, 0.36, 1.4, 0.28);
+    // Tiny ejecting brass casing spark
+    const s = sparks[sparkCursor];
+    sparkCursor = (sparkCursor + 1) % MAX_SPARKS;
+    s.active = true;
+    s.x = x; s.y = y; s.z = z;
+    s.vx = (Math.random() - 0.5) * 3.2;
+    s.vy = 2.4 + Math.random() * 1.4;
+    s.vz = (Math.random() - 0.5) * 3.2;
+    s.life = 0.28;
     muzzleLight.color.setHex(colorHex);
     muzzleLight.position.set(x, y, z);
     muzzleLight.intensity = 22;
-    muzzleLightTimer = 0.06;
+    muzzleLightTimer = 0.055;
   }
 
   function spawnHitImpact(x, y, z, isFlesh = false) {
@@ -236,41 +246,19 @@ export function createEffectsSystem(scene, sprites) {
     tmpMid.copy(tmpStart).add(tmpEnd).multiplyScalar(0.5);
     t.mesh.position.copy(tmpMid);
     t.mesh.lookAt(tmpEnd);
-    t.mesh.scale.set(1, 1, dist);
+    t.mesh.scale.set(0.65, 0.65, Math.min(dist, 22));
     t.mat.color.setHex(colorHex);
-    t.mat.opacity = 0.95;
+    t.mat.opacity = 0.85;
     t.mesh.visible = true;
     t.active = true;
-    t.life = 0.1;
-    t.maxLife = 0.1;
+    t.life = 0.065;
+    t.maxLife = 0.065;
   }
 
-  function updateAimLaser(visible, startPos, endPos, isTargetLocked = false) {
-    if (!visible || !startPos || !endPos) {
-      laserBeam.visible = false;
-      laserDot.visible = false;
-      return;
-    }
-    const dist = startPos.distanceTo(endPos);
-    if (dist < 0.25) {
-      laserBeam.visible = false;
-      laserDot.visible = false;
-      return;
-    }
-    tmpMid.copy(startPos).add(endPos).multiplyScalar(0.5);
-    laserBeam.position.copy(tmpMid);
-    laserBeam.lookAt(endPos);
-    laserBeam.scale.set(isTargetLocked ? 1.5 : 1.0, isTargetLocked ? 1.5 : 1.0, dist);
-    const col = isTargetLocked ? 0xff2e4c : 0x00f0ff;
-    laserMat.color.setHex(col);
-    laserMat.opacity = isTargetLocked ? 0.72 : 0.42;
-    laserBeam.visible = true;
-
-    laserDot.position.copy(endPos);
-    laserDot.material.color.setHex(col);
-    const dotS = isTargetLocked ? 0.56 : 0.36;
-    laserDot.scale.set(dotS, dotS, 1);
-    laserDot.visible = true;
+  function updateAimLaser() {
+    // Disabled unnatural floating laser rod in favor of authentic GTA V / TPS center dot crosshair
+    laserBeam.visible = false;
+    laserDot.visible = false;
   }
 
   function spawnPickup(kind, x, y, z, value = 100) {

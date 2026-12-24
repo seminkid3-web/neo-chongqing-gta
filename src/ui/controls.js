@@ -116,13 +116,16 @@ export function createControls({ onAction, onCameraDrag }) {
   bindHoldButton('btn-steer-l', 'steerLeft');
   bindHoldButton('btn-steer-r', 'steerRight');
 
-  // On-foot TPS combat buttons
+  // On-foot TPS combat & NPC interaction buttons
   bindHoldButton('btn-sprint', 'sprint');
   bindTapButton('btn-jump', 'jump');
   bindTapButton('btn-melee', 'melee');
   bindTapButton('btn-aim', 'toggle_ads');
   bindTapButton('btn-reload', 'reload');
   bindTapButton('btn-enter', 'interact');
+  bindTapButton('btn-npc-greet', 'npc:greet');
+  bindTapButton('btn-npc-provoke', 'npc:provoke');
+  bindTapButton('btn-npc-buy', 'npc:buy');
 
   // Virtual analog joystick
   if (joyZone && joyBase && joyKnob) {
@@ -224,6 +227,9 @@ export function createControls({ onAction, onCameraDrag }) {
     if (code === 'KeyQ') onAction('toggle_ads');
     if (code === 'KeyR') onAction('reload');
     if (code === 'KeyM') onAction('missions');
+    if (code === 'KeyG') onAction('npc:greet');
+    if (code === 'KeyB') onAction('npc:provoke');
+    if (code === 'KeyV') onAction('npc:buy');
     if (code === 'Space') onAction('jump');
     if (code === 'Digit1') onAction('weapon:unarmed');
     if (code === 'Digit2') onAction('weapon:pistol');
