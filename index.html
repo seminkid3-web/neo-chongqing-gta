@@ -7,8 +7,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23091020'/%3E%3Ctext x='50%25' y='56%25' text-anchor='middle' font-size='34' font-weight='900' fill='%2300f0ff' font-family='sans-serif'%3E%E9%BE%8D%3C/text%3E%3C/svg%3E" />
   <title>신충칭 2089 — NEO CHONGQING</title>
-  <script type="module" crossorigin src="./assets/index-C3Jx8Otd.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-DcKt0xwZ.css">
+  <script type="module" crossorigin src="./assets/index-C4E48gbP.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-Bl8XkmGT.css">
 </head>
 <body>
   <canvas id="game-canvas"></canvas>
@@ -37,14 +37,17 @@
       <button id="btn-start" class="start-btn" disabled>로딩 중...</button>
 
       <div class="title-hint">
-        <span>모바일: 사격 버튼 홀드 연사 + 드래그 조준 · 조준(ADS) · 격투 콤보</span>
-        <span>PC: WASD · 1~4 무기 · J/좌클릭 사격 · 우클릭 조준 · K 격투 · R 재장전 · F 탑승/상점</span>
+        <span>모바일: 사격 홀드 연사+드래그 · ⚡슬로우 · 폭탄 · 회피 · 📻FM</span>
+        <span>PC: WASD · 1~5 무기 · J 사격 · Q 조준 · K 격투 · T 슬로우 · Z 폭탄 · X 회피 · N 라디오 · F 의뢰/탑승</span>
       </div>
     </div>
   </div>
 
   <!-- IN-GAME HUD -->
   <div id="hud" class="hidden">
+    <!-- Sandevistan Overdrive Screen Edge Vignette -->
+    <div id="overdrive-vignette" class="hidden"></div>
+
     <!-- Dynamic TPS Crosshair & Hitmarker -->
     <div id="crosshair" class="hidden">
       <div class="ch-tick ch-t"></div>
@@ -55,26 +58,38 @@
     </div>
     <div id="hitmarker" class="hidden"></div>
 
-    <!-- Top Left: Minimap + HP/Armor + FPS -->
+    <!-- Top Left: Minimap + HP/Armor/Overdrive + Rank/FPS -->
     <div class="hud-tl">
       <div class="minimap-wrap">
         <canvas id="minimap-canvas" width="144" height="144"></canvas>
         <div class="minimap-label">改裝● 軍火●</div>
       </div>
       <div class="vitals">
+        <div id="hud-rank" class="rank-badge">Lv.1 길거리 해결사</div>
         <div class="bar-track"><div id="hp-fill" class="bar-fill hp"></div></div>
         <div class="bar-track"><div id="armor-fill" class="bar-fill armor"></div></div>
+        <div class="bar-track od-track"><div id="od-fill" class="bar-fill od"></div></div>
         <div id="hud-fps" class="fps-badge">60 FPS</div>
       </div>
     </div>
 
-    <!-- Top Center: Active Mission Banner -->
-    <div id="mission-banner" class="hidden">
-      <div id="mission-title" class="m-title">현상금 사냥</div>
-      <div id="mission-detail" class="m-detail">남은 갱단 4명</div>
+    <!-- Top Center: Active Mission Banner + Boss HP Bar + Fixer Radio Comms -->
+    <div class="hud-tc">
+      <div id="mission-banner" class="hidden">
+        <div id="mission-title" class="m-title">현상금 사냥</div>
+        <div id="mission-detail" class="m-detail">남은 갱단 4명</div>
+      </div>
+      <div id="boss-bar-wrap" class="hidden">
+        <div id="boss-name" class="boss-name">혈아 웨이 (血牙 魏)</div>
+        <div class="boss-track"><div id="boss-hp-fill" class="boss-hp-fill"></div></div>
+      </div>
+      <div id="fixer-comms" class="hidden">
+        <span class="fixer-tag">📡 첸 브로커</span>
+        <span id="fixer-text" class="fixer-text"></span>
+      </div>
     </div>
 
-    <!-- Top Right: Wanted Stars, Cash, Mission & Settings Buttons -->
+    <!-- Top Right: Wanted Stars, Cash, Combo Meter, Mission & Settings Buttons -->
     <div class="hud-tr">
       <div class="tr-row">
         <div id="hud-stars" class="stars">
@@ -84,6 +99,10 @@
         <button id="btn-settings" class="icon-btn" aria-label="설정">⚙</button>
       </div>
       <div id="hud-cash" class="cash">¥2,500</div>
+      <div id="combo-hud" class="combo-hud hidden">
+        <div class="combo-top"><span id="combo-mult" class="combo-mult">x1.4</span><span id="combo-label" class="combo-label">헤드샷</span></div>
+        <div class="bar-track"><div id="combo-fill" class="bar-fill combo"></div></div>
+      </div>
       <div id="evade-bar-wrap" class="status-bar hidden">
         <span>추격 회피 중</span>
         <div class="bar-track"><div id="evade-bar-fill" class="bar-fill evade"></div></div>
@@ -94,8 +113,14 @@
       </div>
     </div>
 
-    <!-- Floating World-Space NPC Speech Bubbles -->
+    <!-- Floating World-Space NPC Speech Bubbles, Damage Popups & Enemy HP Bars -->
     <div id="speech-layer"></div>
+
+    <!-- Dramatic Mission Passed / Failed / Rank-Up Stamp -->
+    <div id="mission-stamp" class="hidden">
+      <div id="stamp-title" class="stamp-title">MISSION PASSED</div>
+      <div id="stamp-sub" class="stamp-sub"></div>
+    </div>
 
     <!-- Center Toast: District Name / Notifications -->
     <div id="district-toast"></div>
@@ -120,6 +145,7 @@
         <button class="w-slot active" data-weapon="pistol">2 권총</button>
         <button class="w-slot" data-weapon="smg">3 SMG</button>
         <button class="w-slot locked" data-weapon="shotgun">4 샷건</button>
+        <button class="w-slot locked" data-weapon="railgun">5 레일건</button>
       </div>
     </div>
 
@@ -130,7 +156,9 @@
         <span id="speed-num">000</span>
         <span class="speed-unit">KM/H</span>
       </div>
+      <div class="veh-hp-track"><div id="veh-hp-fill"></div></div>
       <div class="nitro-track"><div id="nitro-fill"></div></div>
+      <div id="radio-label" class="radio-label">신충칭 신스웨이브 FM</div>
     </div>
 
     <!-- LEFT: Virtual Joystick / Steer Buttons -->
@@ -147,6 +175,8 @@
     <!-- RIGHT: Driving Controls -->
     <div id="drive-controls" class="right-controls hidden">
       <div class="rc-top-row">
+        <button id="btn-drive-overdrive" class="touch-btn mini od-btn">⚡슬로우</button>
+        <button id="btn-radio" class="touch-btn mini">📻FM</button>
         <button id="btn-drive-fire" class="touch-btn mini fire-mini">사격</button>
         <button id="btn-cam" class="touch-btn mini">시점</button>
         <button id="btn-horn" class="touch-btn mini">경적</button>
@@ -167,6 +197,9 @@
     <!-- RIGHT: On-Foot TPS Combat Controls -->
     <div id="foot-controls" class="right-controls">
       <div class="rc-top-row">
+        <button id="btn-overdrive" class="touch-btn mini od-btn">⚡슬로우</button>
+        <button id="btn-grenade" class="touch-btn mini gren-btn">폭탄 3</button>
+        <button id="btn-dodge" class="touch-btn mini">회피</button>
         <button id="btn-reload" class="touch-btn mini">장전</button>
         <button id="btn-aim" class="touch-btn mini aim">조준</button>
         <button id="btn-enter" class="touch-btn mini enter">탑승</button>
@@ -184,44 +217,53 @@
     </div>
   </div>
 
-  <!-- MISSIONS MODAL -->
+  <!-- MISSIONS MODAL (6-Chapter Fixer Campaign Board) -->
   <div id="mission-modal" class="modal-backdrop hidden">
     <div class="settings-card">
       <div class="settings-head">
-        <h2>🎯 신충칭 오픈월드 미션</h2>
+        <h2>🎯 의뢰 보드 · 6챕터 캠페인</h2>
         <button id="btn-close-missions" class="icon-btn">✕</button>
       </div>
-      <button class="mission-item" data-mission="bounty">
-        <div class="mi-head"><strong>현상금 사냥 · 구룡 갱단</strong><span class="mi-pay">+¥1,500</span></div>
-        <p>구룡 야시장에 출몰한 무장 갱단 4명을 제압하세요.</p>
-      </button>
-      <button class="mission-item" data-mission="checkpoint">
-        <div class="mi-head"><strong>네온 체크포인트 질주</strong><span class="mi-pay">+¥1,200</span></div>
-        <p>제한 시간 내에 신충칭 대로의 5개 네온 체크포인트를 돌파하세요.</p>
-      </button>
-      <button class="mission-item" data-mission="heist">
-        <div class="mi-head"><strong>황금 하이퍼카 강탈 배달</strong><span class="mi-pay">+¥2,000</span></div>
-        <p>스카이 금융구의 황금 하이퍼카를 탈취해 공안을 따돌리고 수리소로 배달하세요.</p>
-      </button>
-      <button id="btn-cancel-mission" class="action-wide danger">진행 중인 미션 취소</button>
+      <div id="mission-list" class="mission-list"></div>
+      <button id="btn-cancel-mission" class="action-wide danger">진행 중인 의뢰 취소</button>
     </div>
   </div>
 
-  <!-- CYBER ARMORY SHOP MODAL -->
+  <!-- CYBER ARMORY & CYBERWARE SHOP MODAL -->
   <div id="armory-modal" class="modal-backdrop hidden">
     <div class="settings-card">
       <div class="settings-head">
-        <h2>🔫 賽博軍火 · 흑시장 무기 상점</h2>
+        <h2>🔫 賽博軍火 · 무기 & 사이버웨어</h2>
         <button id="btn-close-armory" class="icon-btn">✕</button>
       </div>
       <div class="armory-cash">보유 현금: <strong id="armory-cash-val">¥2,500</strong></div>
       <button class="mission-item" data-buy="shotgun">
         <div class="mi-head"><strong>전술 샷건 구매 (근접 6발 산탄)</strong><span class="mi-pay">¥1,000</span></div>
-        <p>강력한 근거리 산탄 화력과 넉백으로 도보 공안/갱단을 단숨에 제압합니다.</p>
+        <p>강력한 근거리 산탄 화력과 넉백으로 적을 단숨에 제압합니다.</p>
+      </button>
+      <button class="mission-item" data-buy="railgun">
+        <div class="mi-head"><strong>양자 레일 카빈 (초고화력 관통)</strong><span class="mi-pay">¥2,800</span></div>
+        <p>장거리 정밀 전자기탄으로 보스와 장갑 차량을 박살냅니다.</p>
+      </button>
+      <button class="mission-item" data-buy="kevlar">
+        <div class="mi-head"><strong id="lbl-kevlar">피하 장갑 강화 (Lv.0 → 1)</strong><span id="price-kevlar" class="mi-pay">¥900</span></div>
+        <p>최대 체력과 방탄복 용량을 +25씩 영구 증가시킵니다.</p>
+      </button>
+      <button class="mission-item" data-buy="firepower">
+        <div class="mi-head"><strong id="lbl-firepower">화력·장전 오버클럭 (Lv.0 → 1)</strong><span id="price-firepower" class="mi-pay">¥1,100</span></div>
+        <p>모든 무기 피해 +15%, 재장전 속도 +12% 영구 강화합니다.</p>
+      </button>
+      <button class="mission-item" data-buy="overdrive">
+        <div class="mi-head"><strong id="lbl-overdrive">산데비스탄 코어 (Lv.1 → 2)</strong><span id="price-overdrive" class="mi-pay">¥1,200</span></div>
+        <p>슬로우모션 지속 시간을 늘리고 충전 속도를 높입니다.</p>
+      </button>
+      <button class="mission-item" data-buy="grenade">
+        <div class="mi-head"><strong>EMP 파쇄 수류탄 (+2발)</strong><span class="mi-pay">¥350</span></div>
+        <p>광범위 폭발로 호송대·밀집 적을 한 번에 제압합니다. (최대 6발)</p>
       </button>
       <button class="mission-item" data-buy="ammo">
         <div class="mi-head"><strong>전 무기 탄약 풀충전</strong><span class="mi-pay">¥250</span></div>
-        <p>보유 중인 권총·SMG·샷건 탄약을 최대치로 보급합니다.</p>
+        <p>권총·SMG·샷건·레일건 탄약을 최대치로 보급합니다.</p>
       </button>
       <button class="mission-item" data-buy="armor">
         <div class="mi-head"><strong>사이버 케블라 방탄복 (100%)</strong><span class="mi-pay">¥400</span></div>
@@ -281,6 +323,9 @@
       <div class="setting-row">
         <button id="btn-spawn-car" class="action-wide">용영 하이퍼카 호출</button>
         <button id="btn-reset-pos" class="action-wide danger">네온 광장 복귀</button>
+      </div>
+      <div class="setting-row">
+        <button id="btn-reset-save" class="action-wide danger">저장 진행도 초기화</button>
       </div>
     </div>
   </div>
