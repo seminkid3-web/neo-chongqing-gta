@@ -7,8 +7,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23091020'/%3E%3Ctext x='50%25' y='56%25' text-anchor='middle' font-size='34' font-weight='900' fill='%2300f0ff' font-family='sans-serif'%3E%E9%BE%8D%3C/text%3E%3C/svg%3E" />
   <title>신충칭 2089 — NEO CHONGQING</title>
-  <script type="module" crossorigin src="./assets/index-C4E48gbP.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-Bl8XkmGT.css">
+  <script type="module" crossorigin src="./assets/index-DbOp8Ov7.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-h4eTAl6j.css">
 </head>
 <body>
   <canvas id="game-canvas"></canvas>
@@ -87,6 +87,7 @@
         <span class="fixer-tag">📡 첸 브로커</span>
         <span id="fixer-text" class="fixer-text"></span>
       </div>
+      <button id="btn-retry-mission" class="retry-pill hidden">🔄 의뢰 즉시 재도전 [Y]</button>
     </div>
 
     <!-- Top Right: Wanted Stars, Cash, Combo Meter, Mission & Settings Buttons -->
@@ -222,7 +223,10 @@
     <div class="settings-card">
       <div class="settings-head">
         <h2>🎯 의뢰 보드 · 6챕터 캠페인</h2>
-        <button id="btn-close-missions" class="icon-btn">✕</button>
+        <div class="head-actions">
+          <button id="btn-unlock-all" class="unlock-btn">순차 해금</button>
+          <button id="btn-close-missions" class="icon-btn">✕</button>
+        </div>
       </div>
       <div id="mission-list" class="mission-list"></div>
       <button id="btn-cancel-mission" class="action-wide danger">진행 중인 의뢰 취소</button>
