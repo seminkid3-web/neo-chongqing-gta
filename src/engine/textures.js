@@ -846,11 +846,85 @@ export function createEffectSprites() {
     spctx.stroke();
   }
 
+  // Tire skidmark streak (dual ribbed tread with feathered ends)
+  const skc = makeCanvas(64, 64);
+  const skctx = skc.getContext('2d');
+  const skg = skctx.createLinearGradient(0, 0, 0, 64);
+  skg.addColorStop(0, 'rgba(10,12,16,0)');
+  skg.addColorStop(0.2, 'rgba(10,12,16,0.72)');
+  skg.addColorStop(0.8, 'rgba(10,12,16,0.72)');
+  skg.addColorStop(1, 'rgba(10,12,16,0)');
+  skctx.fillStyle = skg;
+  skctx.fillRect(10, 0, 17, 64);
+  skctx.fillRect(37, 0, 17, 64);
+  skctx.fillStyle = 'rgba(0,0,0,0.45)';
+  skctx.fillRect(14, 4, 9, 56);
+  skctx.fillRect(41, 4, 9, 56);
+
+  // Charred radial explosion scorch crater
+  const scc = makeCanvas(128, 128);
+  const scctx = scc.getContext('2d');
+  const scg = scctx.createRadialGradient(64, 64, 8, 64, 64, 60);
+  scg.addColorStop(0, 'rgba(6,6,8,0.94)');
+  scg.addColorStop(0.45, 'rgba(18,15,14,0.72)');
+  scg.addColorStop(0.75, 'rgba(32,26,22,0.28)');
+  scg.addColorStop(1, 'rgba(0,0,0,0)');
+  scctx.fillStyle = scg;
+  scctx.fillRect(0, 0, 128, 128);
+  const scRng = seededRand(4412);
+  scctx.fillStyle = 'rgba(12,10,10,0.5)';
+  for (let i = 0; i < 16; i++) {
+    const a = scRng() * Math.PI * 2;
+    const d = 18 + scRng() * 34;
+    scctx.beginPath();
+    scctx.ellipse(64 + Math.cos(a) * d, 64 + Math.sin(a) * d, 10 + scRng() * 8, 4 + scRng() * 3, a, 0, Math.PI * 2);
+    scctx.fill();
+  }
+
+  // Dark glossy arterial blood pool
+  const bpc = makeCanvas(128, 128);
+  const bpctx = bpc.getContext('2d');
+  const bpRng = seededRand(9903);
+  const bpg = bpctx.createRadialGradient(64, 64, 4, 64, 64, 48);
+  bpg.addColorStop(0, 'rgba(120,4,18,0.92)');
+  bpg.addColorStop(0.65, 'rgba(85,2,14,0.78)');
+  bpg.addColorStop(1, 'rgba(50,0,8,0)');
+  bpctx.fillStyle = bpg;
+  bpctx.beginPath();
+  bpctx.arc(64, 64, 46, 0, Math.PI * 2);
+  bpctx.fill();
+  bpctx.fillStyle = 'rgba(98,3,16,0.72)';
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * Math.PI * 2 + bpRng() * 0.4;
+    const d = 22 + bpRng() * 24;
+    bpctx.beginPath();
+    bpctx.ellipse(64 + Math.cos(a) * d, 64 + Math.sin(a) * d, 9 + bpRng() * 9, 6 + bpRng() * 6, a, 0, Math.PI * 2);
+    bpctx.fill();
+  }
+
+  // Bullet impact crater with faint hot ember ring
+  const bhc = makeCanvas(64, 64);
+  const bhctx = bhc.getContext('2d');
+  const bhg = bhctx.createRadialGradient(32, 32, 2, 32, 32, 24);
+  bhg.addColorStop(0, 'rgba(5,5,7,0.96)');
+  bhg.addColorStop(0.28, 'rgba(20,18,16,0.85)');
+  bhg.addColorStop(0.45, 'rgba(255,140,60,0.42)');
+  bhg.addColorStop(0.7, 'rgba(40,36,32,0.22)');
+  bhg.addColorStop(1, 'rgba(0,0,0,0)');
+  bhctx.fillStyle = bhg;
+  bhctx.beginPath();
+  bhctx.arc(32, 32, 26, 0, Math.PI * 2);
+  bhctx.fill();
+
   return {
     glow: finalizeTexture(gc, { wrap: THREE.ClampToEdgeWrapping }),
     smoke: finalizeTexture(sc, { wrap: THREE.ClampToEdgeWrapping }),
     lightCone: finalizeTexture(lc, { wrap: THREE.ClampToEdgeWrapping }),
     starFlash: finalizeTexture(fc, { wrap: THREE.ClampToEdgeWrapping }),
     splatter: finalizeTexture(spc, { wrap: THREE.ClampToEdgeWrapping }),
+    skid: finalizeTexture(skc, { wrap: THREE.ClampToEdgeWrapping }),
+    scorch: finalizeTexture(scc, { wrap: THREE.ClampToEdgeWrapping }),
+    bloodPool: finalizeTexture(bpc, { wrap: THREE.ClampToEdgeWrapping }),
+    bulletHole: finalizeTexture(bhc, { wrap: THREE.ClampToEdgeWrapping }),
   };
 }

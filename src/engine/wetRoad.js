@@ -150,16 +150,26 @@ export function createWetRoadReflection(renderer, scene, planeY = 0.02) {
           varying vec4 vReflClip;
           varying vec3 vWetWorldPos;
 
-          vec2 wetRippleOffset(vec2 wp, float t) {
-            vec2 p = wp * 0.34;
+          vec3 wetRippleLayer(vec2 wp, float t, float scale, float speed) {
+            vec2 p = wp * scale;
             vec2 id = floor(p);
             vec2 gv = fract(p) - 0.5;
             float rnd = fract(sin(dot(id, vec2(127.1, 311.7))) * 43758.5453);
-            float phase = fract(t * 0.65 + rnd);
+            float phase = fract(t * speed + rnd);
             float dist = length(gv);
-            float ring = sin((dist - phase * 0.42) * 24.0) * exp(-dist * 7.5) * (1.0 - phase);
-            float mask = smoothstep(0.45, 0.1, dist);
-            return normalize(gv + 0.0001) * ring * mask * 0.0042;
+            float wavePos = phase * 0.38;
+            float env = exp(-abs(dist - wavePos) * 26.0) * exp(-dist * 5.2) * (1.0 - phase);
+            float ring = sin((dist - wavePos) * 42.0) * env;
+            float mask = smoothstep(0.42, 0.06, dist);
+            vec2 dir = normalize(gv + 0.0001) * ring * mask;
+            float spark = max(0.0, ring) * mask * (1.0 - phase);
+            return vec3(dir, spark);
+          }
+
+          vec3 wetRippleOffset(vec2 wp, float t) {
+            vec3 r1 = wetRippleLayer(wp, t, 0.92, 1.18);
+            vec3 r2 = wetRippleLayer(wp + vec2(3.7, 9.1), t, 0.55, 0.72);
+            return vec3((r1.xy * 0.0026 + r2.xy * 0.0032), (r1.z * 0.55 + r2.z * 0.45));
           }
           `
         )
@@ -168,25 +178,28 @@ export function createWetRoadReflection(renderer, scene, planeY = 0.02) {
           /* glsl */ `
           if (uReflStrength > 0.01 && vReflClip.w > 0.01) {
             vec2 ruv = (vReflClip.xy / vReflClip.w) * 0.5 + 0.5;
-            float distFade = 1.0 - smoothstep(40.0, 150.0, length(cameraPosition - vWetWorldPos));
-            vec2 rip = (uRainRipples > 0.5 && distFade > 0.05) ? wetRippleOffset(vWetWorldPos.xz, uReflTime) * distFade : vec2(0.0);
-            vec2 sampleUv = clamp(ruv + rip, 0.004, 0.996);
+            float distFade = 1.0 - smoothstep(34.0, 125.0, length(cameraPosition - vWetWorldPos));
+            vec3 rip = (uRainRipples > 0.5 && distFade > 0.04) ? wetRippleOffset(vWetWorldPos.xz, uReflTime) * distFade : vec3(0.0);
+            vec2 sampleUv = clamp(ruv + rip.xy, 0.004, 0.996);
 
             // Soft-clamp reflection radiance so bright halos/lights never blow out the road
             vec3 rawRefl = texture2D(uReflTex, sampleUv).rgb;
-            vec3 reflCol = rawRefl / (vec3(1.0) + rawRefl * 0.65);
+            vec3 reflCol = rawRefl / (vec3(1.0) + rawRefl * 0.58);
 
-            float puddle = clamp(1.0 - (roughnessFactor - 0.14) / 0.46, 0.0, 1.0);
+            // Sharper puddle contrast: dark dry tire lanes vs crisp neon-mirroring puddles
+            float puddle = smoothstep(0.56, 0.16, roughnessFactor);
             vec3 viewDirW = normalize(cameraPosition - vWetWorldPos);
-            float fresnel = pow(1.0 - clamp(viewDirW.y, 0.0, 1.0), 2.5);
-            float reflAmt = uReflStrength * (0.12 + puddle * 0.58) * (0.22 + fresnel * 0.78);
-            outgoingLight = mix(outgoingLight, outgoingLight * 0.78 + reflCol * 0.62, clamp(reflAmt, 0.0, 0.58));
+            float fresnel = pow(1.0 - clamp(viewDirW.y, 0.0, 1.0), 2.8);
+            float reflAmt = uReflStrength * (0.06 + puddle * 0.68) * (0.18 + fresnel * 0.82);
+            vec3 dryDarkened = outgoingLight * mix(0.88, 0.62, puddle);
+            vec3 rippleGlint = vec3(0.62, 0.84, 1.0) * rip.z * puddle * 0.065;
+            outgoingLight = mix(dryDarkened, dryDarkened * 0.68 + reflCol * 0.72, clamp(reflAmt, 0.0, 0.64)) + rippleGlint;
           }
           #include <opaque_fragment>
           `
         );
     };
-    material.customProgramCacheKey = () => 'wet-road-planar-v3';
+    material.customProgramCacheKey = () => 'wet-road-planar-v5';
     material.needsUpdate = true;
   }
 

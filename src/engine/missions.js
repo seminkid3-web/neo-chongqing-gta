@@ -238,6 +238,7 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
       visorColor: visor,
       castShadow: isBoss,
       yawFix: Math.PI,
+      archetype: isBoss ? 'boss' : faction === 'corp' ? 'police' : 'triad',
     });
     if (isBoss) char.root.scale.setScalar(1.16);
     const sy = getSidewalkY(x, z);
@@ -512,6 +513,7 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
       r.weaponRig.group.visible = false;
       const py = getSidewalkY(r.x, r.z);
       effects?.spawnPickup?.('cash', r.x, py, r.z, r.isBoss ? 600 : 180);
+      effects?.spawnBloodPool?.(r.x, py + 0.025, r.z, r.isBoss ? 1.85 : 1.35);
       if (r.isBoss || Math.random() < 0.38) {
         effects?.spawnPickup?.(Math.random() < 0.45 ? 'grenade' : 'medkit', r.x + 0.8, py, r.z, 1);
       }

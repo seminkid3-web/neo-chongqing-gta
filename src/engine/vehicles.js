@@ -303,6 +303,27 @@ export function createVehicle(typeId, x, z, heading, assets, sprites, physics, c
 
   bodyPivot.add(model);
 
+  // Ensure ALL front wheels (including CarConcept!) steer cleanly around local Y while spinning around X
+  for (const fw of frontWheels) fw.rotation.order = 'YXZ';
+
+  // Seated Cyber-Driver Silhouette inside cabin (auto-toggles with isOccupied!)
+  const driverSeatGroup = new THREE.Group();
+  const seatX = isConcept ? -0.34 : -0.36;
+  const seatY = isConcept ? 0.56 : spec.isSwat ? 1.05 : 0.78;
+  const seatZ = isConcept ? 0.12 : 0.24;
+  driverSeatGroup.position.set(seatX, seatY, seatZ);
+  const torsoMesh = new THREE.Mesh(boxGeo, trimDarkMat);
+  torsoMesh.scale.set(0.36, 0.42, 0.24);
+  const helmMesh = new THREE.Mesh(boxGeo, trimDarkMat);
+  helmMesh.scale.set(0.24, 0.24, 0.26);
+  helmMesh.position.set(0, 0.34, 0.02);
+  const visorMesh = new THREE.Mesh(boxGeo, new THREE.MeshBasicMaterial({ color: spec.isPolice ? 0x2aa8ff : spec.ledColor }));
+  visorMesh.scale.set(0.2, 0.06, 0.04);
+  visorMesh.position.set(0, 0.35, 0.145);
+  driverSeatGroup.add(torsoMesh, helmMesh, visorMesh);
+  driverSeatGroup.visible = false;
+  bodyPivot.add(driverSeatGroup);
+
   // For non-concept vehicles, add crisp glowing headlight & taillight strips so night visibility pops!
   if (!isConcept) {
     const hl = new THREE.Mesh(boxGeo, headMat);
@@ -314,6 +335,28 @@ export function createVehicle(typeId, x, z, heading, assets, sprites, physics, c
     tl.scale.set(spec.width * 0.78, 0.16, 0.08);
     tl.position.set(0, 0.68, -spec.length * 0.49);
     bodyPivot.add(tl);
+  }
+
+  // Twin Brake / Taillight Glow Flare Sprites (flare brightly on brake/drift!)
+  const brakeFlares = [];
+  if (sprites?.glow) {
+    const flareY = isConcept ? 0.74 : 0.68;
+    const flareZ = -spec.length * 0.505;
+    for (const side of [-1, 1]) {
+      const fMat = new THREE.SpriteMaterial({
+        map: sprites.glow,
+        color: spec.tailColor,
+        transparent: true,
+        opacity: 0.22,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const sp = new THREE.Sprite(fMat);
+      sp.position.set(side * spec.width * 0.34, flareY, flareZ);
+      sp.scale.set(0.95, 0.55, 1);
+      bodyPivot.add(sp);
+      brakeFlares.push(sp);
+    }
   }
 
   // Grounded soft contact shadow under every vehicle
@@ -389,6 +432,8 @@ export function createVehicle(typeId, x, z, heading, assets, sprites, physics, c
     mesh: root,
     bodyPivot,
     model,
+    driverSeatGroup,
+    brakeFlares,
     isConcept,
     paintMat,
     tailMat,
@@ -419,6 +464,7 @@ export function createVehicle(typeId, x, z, heading, assets, sprites, physics, c
     aiDirZ: Math.cos(heading),
     aiTurnCooldown: 0,
     panicTimer: 0,
+    _skidAccum: 0,
     colorHex,
     radius: spec.width * 0.62,
     roofY: actualRoofY,
@@ -502,13 +548,31 @@ export function updateVehiclePhysics(v, input, dt, city, effects, isPlayer = fal
       body.setAngvel({ x: 0, y: yawRate, z: 0 }, true);
       v.speed = fwdVel;
 
-      // Drift tire smoke
-      if (effects && ((drift && Math.abs(fwdVel) > 9) || Math.abs(latVel) > 6.5)) {
+      // Drift tire smoke & persistent dark asphalt skidmarks!
+      const isSkidding = (drift && Math.abs(fwdVel) > 9) || Math.abs(latVel) > 6.5 || (brake > 0.7 && fwdVel > 14);
+      if (effects && isSkidding) {
         if (Math.random() < (isPlayer ? 0.72 : 0.2)) {
           for (const s of [-0.78, 0.78]) {
             effects.spawnSmoke(v.x - fwdX * (spec.length * 0.36) + rightX * s, 0.22 + v.y, v.z - fwdZ * (spec.length * 0.36) + rightZ * s, 0.62);
           }
         }
+        v._skidAccum = (v._skidAccum || 0) + Math.abs(fwdVel) * dt;
+        if (v._skidAccum > 0.85 && effects.spawnSkidMark && v.y < 0.2) {
+          v._skidAccum = 0;
+          const skidHeading = Math.atan2(v.vx, v.vz);
+          for (const s of [-0.78, 0.78]) {
+            effects.spawnSkidMark(
+              v.x - fwdX * (spec.length * 0.35) + rightX * s,
+              v.y,
+              v.z - fwdZ * (spec.length * 0.35) + rightZ * s,
+              skidHeading,
+              0.36,
+              1.2
+            );
+          }
+        }
+      } else {
+        v._skidAccum = 0;
       }
 
       // Knock destructible street barrels & cones
@@ -539,14 +603,26 @@ export function updateVehiclePhysics(v, input, dt, city, effects, isPlayer = fal
       const targetPitch = THREE.MathUtils.clamp(-throttle * 0.032 + brake * 0.044, -0.065, 0.065);
       v.bodyPivot.rotation.z += (targetRoll - v.bodyPivot.rotation.z) * Math.min(1, 10 * dt);
       v.bodyPivot.rotation.x += (targetPitch - v.bodyPivot.rotation.x) * Math.min(1, 10 * dt);
-      v.tailMat.color.setHex(brake > 0.1 || drift ? 0xff7088 : spec.tailColor);
+      const brakingNow = brake > 0.1 || drift;
+      v.tailMat.color.setHex(brakingNow ? 0xff7088 : spec.tailColor);
+      if (v.brakeFlares) {
+        const targetOp = brakingNow ? 0.9 : 0.22;
+        const targetSx = brakingNow ? 1.55 : 0.95;
+        const targetSy = brakingNow ? 0.9 : 0.55;
+        for (const sp of v.brakeFlares) {
+          sp.material.opacity += (targetOp - sp.material.opacity) * Math.min(1, 16 * dt);
+          sp.scale.set(targetSx, targetSy, 1);
+        }
+      }
 
-      // Independent wheel spin (fixed per-wheel hubs!) + front wheel steering
+      // Independent wheel spin (fixed per-wheel hubs!) + front wheel steering on ALL vehicles
       const spin = (fwdVel / 0.38) * dt;
       for (const w of v.wheels) w.rotation.x += spin;
-      if (!v.isConcept) {
-        for (const fw of v.frontWheels) fw.rotation.y = v.steerAngle;
-      }
+      for (const fw of v.frontWheels) fw.rotation.y = v.steerAngle;
+    }
+
+    if (v.driverSeatGroup) {
+      v.driverSeatGroup.visible = !!v.isOccupied && !v.destroyed;
     }
 
     const hpRatio = v.hp / v.maxHp;

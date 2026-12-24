@@ -168,6 +168,97 @@ export function buildCity(scene, { roadTex, interTex, sidewalkTex, facadeSets, s
   const rampMat = new THREE.MeshStandardMaterial({ color: 0x1e2634, metalness: 0.58, roughness: 0.36 });
   const chevMat = new THREE.MeshBasicMaterial({ color: 0xffc94d });
 
+  // ---- GPU Parallax Interior Mapping (0 extra tris, 0 extra draw calls!) ----
+  function applyInteriorMappingShader(material) {
+    material.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          /* glsl */ `
+          #include <common>
+          varying vec3 vIntWorldPos;
+          varying vec3 vIntWorldNorm;
+          `
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          /* glsl */ `
+          #include <worldpos_vertex>
+          vec4 intWp = vec4(transformed, 1.0);
+          #ifdef USE_INSTANCING
+            intWp = instanceMatrix * intWp;
+          #endif
+          intWp = modelMatrix * intWp;
+          vIntWorldPos = intWp.xyz;
+          vIntWorldNorm = normalize(mat3(modelMatrix) * objectNormal);
+          `
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          /* glsl */ `
+          #include <common>
+          varying vec3 vIntWorldPos;
+          varying vec3 vIntWorldNorm;
+
+          float intHash(vec3 p) {
+            p = fract(p * 0.3183099 + 0.1);
+            p *= 17.0;
+            return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+          }
+          `
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          /* glsl */ `
+          #include <emissivemap_fragment>
+          vec3 nAbs = abs(vIntWorldNorm);
+          if (nAbs.y < 0.45) {
+            vec3 viewW = normalize(vIntWorldPos - cameraPosition);
+            float useX = step(0.5, nAbs.x);
+            float horizCoord = mix(vIntWorldPos.x, vIntWorldPos.z, useX);
+            float normalSign = mix(sign(vIntWorldNorm.z + 0.0001), sign(vIntWorldNorm.x + 0.0001), useX);
+            float uView = mix(viewW.x, viewW.z, useX) * normalSign;
+            float dView = mix(viewW.z, viewW.x, useX) * normalSign;
+
+            vec2 roomSize = vec2(4.2, 3.6);
+            vec2 roomId = floor(vec2(horizCoord, vIntWorldPos.y) / roomSize);
+            vec2 fUv = fract(vec2(horizCoord, vIntWorldPos.y) / roomSize);
+            float rnd = intHash(vec3(roomId, floor((useX > 0.5 ? vIntWorldPos.x : vIntWorldPos.z) * 0.12)));
+
+            // Intersect interior room box (back wall at depth = 1.0, floor/ceil at 0/1, side walls at 0/1)
+            float invD = 1.0 / (abs(dView) + 0.25);
+            vec2 wallDist = mix(1.0 - fUv, fUv, step(vec2(0.0), vec2(-uView, -viewW.y)));
+            float tX = wallDist.x / (abs(uView) + 0.001);
+            float tY = wallDist.y / (abs(viewW.y) + 0.001);
+            float tBack = 0.88 * invD;
+            float tMin = min(tBack, min(tX, tY));
+            float isBack = step(tBack - 0.02, tMin);
+            float isFloorCeil = step(tY - 0.01, tMin) * (1.0 - isBack);
+
+            // Mask parallax interior strictly to lit window panes + subtle floor-slab occlusion
+            float winMask = smoothstep(0.08, 0.38, max(totalEmissiveRadiance.r, max(totalEmissiveRadiance.g, totalEmissiveRadiance.b)));
+            float slabAO = smoothstep(0.0, 0.12, fUv.y) * smoothstep(1.0, 0.88, fUv.y);
+            vec3 roomCol = rnd < 0.48
+              ? vec3(1.0, 0.72, 0.36)   // warm tungsten office/apt
+              : (rnd < 0.80 ? vec3(0.18, 0.84, 1.0) : vec3(0.96, 0.24, 0.58)); // cyber cyan / magenta
+            float roomLit = smoothstep(0.22, 0.28, rnd) * (0.28 + isBack * 0.72 + isFloorCeil * 0.22);
+            vec3 interior = roomCol * roomLit * slabAO * 0.62;
+
+            // Grazing glass Fresnel glint
+            float fDist = length(cameraPosition - vIntWorldPos);
+            float fade = 1.0 - smoothstep(140.0, 290.0, fDist);
+            float glassF = pow(1.0 - clamp(abs(dot(normalize(vIntWorldNorm), -viewW)), 0.0, 1.0), 3.2);
+            totalEmissiveRadiance += (interior * winMask + vec3(0.14, 0.28, 0.46) * glassF * (0.35 + winMask * 0.65)) * fade;
+          }
+          `
+        );
+    };
+    material.customProgramCacheKey = () => 'facade-interior-v1';
+    material.needsUpdate = true;
+  }
+
   const facadeMaterials = facadeSets.map((set) => {
     const m = new THREE.MeshStandardMaterial({
       color: set.tint || 0xc4d0dc,
@@ -181,6 +272,7 @@ export function buildCity(scene, { roadTex, interTex, sidewalkTex, facadeSets, s
       metalness: 0.18,
       envMapIntensity: 0.42,
     });
+    applyInteriorMappingShader(m);
     emissiveMaterials.push(m);
     return m;
   });
@@ -216,6 +308,27 @@ export function buildCity(scene, { roadTex, interTex, sidewalkTex, facadeSets, s
     return m;
   });
 
+  // Shared Volumetric Streetlamp Fog Cone Geometry & Additive Materials (inner 3x3 LOD only)
+  const lampConeGeo = new THREE.CylinderGeometry(0.18, 2.9, 8.5, 8, 1, true);
+  const lampConeCyanMat = new THREE.MeshBasicMaterial({
+    color: 0x8ef4ff,
+    map: sprites?.lightCone || null,
+    transparent: true,
+    opacity: 0.065,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const lampConeAmberMat = new THREE.MeshBasicMaterial({
+    color: 0xffc682,
+    map: sprites?.lightCone || null,
+    transparent: true,
+    opacity: 0.065,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+
   // Shared static geometries reused across every chunk (zero re-allocation!)
   const interGeo = new THREE.PlaneGeometry(ROAD_WIDTH, ROAD_WIDTH).rotateX(-Math.PI * 0.5);
   const segGeoNS = new THREE.PlaneGeometry(ROAD_WIDTH, BLOCK_SIZE).rotateX(-Math.PI * 0.5);
@@ -244,14 +357,44 @@ export function buildCity(scene, { roadTex, interTex, sidewalkTex, facadeSets, s
   cityGroup.add(baseGround);
   if (wetRoad) wetRoad.registerRoadMesh(baseGround);
 
-  // Endless Horizon Megacity Skyline Ring (follows player smoothly around fog rim!)
+  // Endless Glowing Horizon Megacity Skyline Ring (follows player smoothly around fog rim!)
   const skylineRing = new THREE.Group();
   const skyGeo = new THREE.BoxGeometry(1, 1, 1);
-  const skyMesh = new THREE.InstancedMesh(
-    skyGeo,
-    new THREE.MeshStandardMaterial({ color: 0x0b101d, roughness: 0.78, metalness: 0.25 }),
-    64
-  );
+  const skyMat = new THREE.MeshStandardMaterial({ color: 0x090e1c, roughness: 0.82, metalness: 0.22 });
+  skyMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vSkyLocalPos;\nvarying vec3 vSkyWorldPos;')
+      .replace(
+        '#include <worldpos_vertex>',
+        /* glsl */ `
+        #include <worldpos_vertex>
+        vSkyLocalPos = position;
+        vec4 swp = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          swp = instanceMatrix * swp;
+        #endif
+        vSkyWorldPos = (modelMatrix * swp).xyz;
+        `
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vSkyLocalPos;\nvarying vec3 vSkyWorldPos;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        /* glsl */ `
+        #include <emissivemap_fragment>
+        float floorBand = step(0.55, fract(vSkyWorldPos.y * 0.11));
+        float colBand = step(0.42, fract((vSkyWorldPos.x + vSkyWorldPos.z) * 0.085));
+        float seed = fract(sin(dot(floor(vec2(vSkyWorldPos.x * 0.06, vSkyWorldPos.y * 0.09)), vec2(12.9898, 78.233))) * 43758.5453);
+        float lit = step(0.62, seed) * floorBand * colBand;
+        vec3 winCol = seed > 0.86 ? vec3(0.0, 0.78, 1.0) : (seed > 0.76 ? vec3(1.0, 0.22, 0.48) : vec3(1.0, 0.74, 0.36));
+        float roofPip = smoothstep(0.46, 0.495, vSkyLocalPos.y) * smoothstep(0.18, 0.02, length(vSkyLocalPos.xz));
+        totalEmissiveRadiance += winCol * lit * 0.55 + vec3(1.0, 0.15, 0.22) * roofPip * 1.4;
+        `
+      );
+  };
+  skyMat.customProgramCacheKey = () => 'horizon-skyline-v1';
+
+  const skyMesh = new THREE.InstancedMesh(skyGeo, skyMat, 64);
   const sRng = hashSeed(77, 99, 111);
   const dummy = new THREE.Object3D();
   for (let i = 0; i < 64; i++) {
@@ -547,25 +690,57 @@ export function buildCity(scene, { roadTex, interTex, sidewalkTex, facadeSets, s
         const sfH = 6.2;
         const uvW = Math.max(1, Math.round(lot.w / 18));
         sfBuckets[sfIdx].push(makeBoxPart(px, SIDEWALK_HEIGHT + sfH * 0.5, pz, lot.w + 0.16, sfH, lot.d + 0.16, uvW, 1));
-        trimBucket.push(makeBoxPart(px, SIDEWALK_HEIGHT + sfH + 0.25, pz, lot.w + 1.4, 0.45, lot.d + 1.4));
+        const canopyCol = eaveGlowColors[(Math.abs(cxIdx * 3 + czIdx * 5) + li) % eaveGlowColors.length];
+        // Cantilevered steel awning + glowing underside neon strip
+        trimBucket.push(makeBoxPart(px, SIDEWALK_HEIGHT + sfH + 0.18, pz, lot.w + 2.2, 0.26, lot.d + 2.2));
+        neonBucket.push(makeBoxPart(px, SIDEWALK_HEIGHT + sfH + 0.02, pz, lot.w + 1.85, 0.06, lot.d + 1.85, 1, 1, canopyCol));
 
         const bodyH = h - sfH;
         const uTile = Math.max(1, Math.round(lot.w / 22));
         const vTile = Math.max(1, Math.round(bodyH / 32));
         facadeBuckets[fIdx].push(makeBoxPart(px, SIDEWALK_HEIGHT + sfH + bodyH * 0.5, pz, lot.w, bodyH, lot.d, uTile, vTile));
 
+        // Vertical corner steel pilasters framing taller facades
+        if (h > 32) {
+          const pOffX = lot.w * 0.5 + 0.12;
+          const pOffZ = lot.d * 0.5 + 0.12;
+          const pY = SIDEWALK_HEIGHT + sfH + bodyH * 0.5;
+          trimBucket.push(
+            makeBoxPart(px - pOffX, pY, pz - pOffZ, 0.55, bodyH, 0.55),
+            makeBoxPart(px + pOffX, pY, pz - pOffZ, 0.55, bodyH, 0.55),
+            makeBoxPart(px - pOffX, pY, pz + pOffZ, 0.55, bodyH, 0.55),
+            makeBoxPart(px + pOffX, pY, pz + pOffZ, 0.55, bodyH, 0.55)
+          );
+        }
+
         let topY = SIDEWALK_HEIGHT + h;
+        const roofRimW = lot.w + 1.1;
+        const roofRimD = lot.d + 1.1;
         if (h > 36) {
           const tierH = 10 + rng() * 14;
           facadeBuckets[fIdx].push(makeBoxPart(px, topY + tierH * 0.5, pz, lot.w * 0.72, tierH, lot.d * 0.72, 1, 1));
-          trimBucket.push(makeBoxPart(px, topY + 0.4, pz, lot.w + 1.1, 0.72, lot.d + 1.1));
+          trimBucket.push(makeBoxPart(px, topY + 0.4, pz, roofRimW, 0.72, roofRimD));
           neonBucket.push(makeBoxPart(px, topY + 0.12, pz, lot.w + 1.25, 0.16, lot.d + 1.25, 1, 1, eaveGlowColors[Math.floor(rng() * eaveGlowColors.length)]));
           topY += tierH;
         }
+        // Rooftop parapet rim + twin HVAC chillers
+        trimBucket.push(
+          makeBoxPart(px, topY + 0.45, pz - (h > 36 ? lot.d * 0.36 : lot.d * 0.5), h > 36 ? lot.w * 0.74 : lot.w + 0.3, 0.9, 0.45),
+          makeBoxPart(px, topY + 0.45, pz + (h > 36 ? lot.d * 0.36 : lot.d * 0.5), h > 36 ? lot.w * 0.74 : lot.w + 0.3, 0.9, 0.45),
+          makeBoxPart(px - lot.w * 0.18, topY + 0.9, pz + lot.d * 0.12, 2.2, 1.8, 1.6),
+          makeBoxPart(px + lot.w * 0.16, topY + 0.75, pz - lot.d * 0.14, 1.8, 1.5, 1.4)
+        );
         if (rng() < 0.55) {
           const ph = 3.2 + rng() * 4.2;
           trimBucket.push(makeBoxPart(px, topY + ph * 0.5, pz, lot.w * 0.36, ph, lot.d * 0.36));
           topY += ph;
+        }
+        // Tall spire antenna + glowing crimson aviation beacon on megatowers
+        if (h > 44) {
+          const spH = 8 + rng() * 11;
+          trimBucket.push(makeBoxPart(px, topY + spH * 0.5, pz, 0.34, spH, 0.34));
+          neonBucket.push(makeBoxPart(px, topY + spH + 0.35, pz, 0.75, 0.75, 0.75, 1, 1, 0xff2244));
+          topY += spH;
         }
 
         const rect = { minX: px - lot.w * 0.5, maxX: px + lot.w * 0.5, minZ: pz - lot.d * 0.5, maxZ: pz + lot.d * 0.5, maxY: topY, accent: facadeSets[fIdx].accent };
@@ -661,6 +836,20 @@ export function buildCity(scene, { roadTex, interTex, sidewalkTex, facadeSets, s
     addInstancedToChunk(detailGroup, propTemplates.foodStall, foodStalls, ownGeos);
     addInstancedToChunk(detailGroup, propTemplates.bench, benches, ownGeos);
     addInstancedToChunk(detailGroup, propTemplates.trashcan, trashcans, ownGeos);
+
+    // Volumetric fog light cones under the chunk's 2 corner streetlamps (inner 3x3 LOD only!)
+    const coneSpecs = [
+      [bx - lpOff - 1.9, 4.35, bz - lpOff - 1.1, lampConeCyanMat],
+      [bx + lpOff + 1.9, 4.35, bz + lpOff + 1.1, lampConeAmberMat],
+    ];
+    for (const [cxL, cyL, czL, matL] of coneSpecs) {
+      const lc = new THREE.Mesh(lampConeGeo, matL);
+      lc.position.set(cxL, cyL, czL);
+      detailGroup.add(lc);
+      chRoadMeshes.push(lc);
+      if (wetRoad) wetRoad.registerReflectionHidden(lc);
+    }
+
     group.add(detailGroup);
 
     cityGroup.add(group);

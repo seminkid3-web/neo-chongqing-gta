@@ -132,11 +132,13 @@ const gripDarkMat = new THREE.MeshStandardMaterial({
 export function buildWeaponRig(weaponId, assets, accentHex = null) {
   const spec = WEAPON_SPECS[weaponId];
   const group = new THREE.Group();
+  const slideGroup = new THREE.Group();
   const muzzleTip = new THREE.Object3D();
+  group.add(slideGroup);
 
   if (!spec || !spec.isGun) {
     group.add(muzzleTip);
-    return { group, muzzleTip };
+    return { group, muzzleTip, slideGroup };
   }
 
   const accent = accentHex ?? spec.tracerColor ?? 0x00f0ff;
@@ -162,7 +164,7 @@ export function buildWeaponRig(weaponId, assets, accentHex = null) {
         obj.material = gunmetalMat;
       }
     });
-    group.add(model);
+    slideGroup.add(model);
   } else {
     // Sleek metallic fallback if GLB failed to load
     const body = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.11, spec.muzzleZ * 1.5), gunmetalMat);
@@ -172,8 +174,17 @@ export function buildWeaponRig(weaponId, assets, accentHex = null) {
     const grip = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.12, 0.06), gripDarkMat);
     grip.position.set(0, -0.05, 0);
     grip.rotation.x = 0.25;
-    group.add(body, rail, grip);
+    slideGroup.add(body, rail, grip);
   }
+
+  // Tactical holo-sight frame + tiny neon ammo-status strip on receiver
+  const sightFrame = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.028, 0.012), gunmetalMat);
+  sightFrame.position.set(0, 0.092, 0.06);
+  const sightDot = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.014), railMat);
+  sightDot.position.set(0, 0.092, 0.06);
+  const ammoStrip = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.012, 0.09), railMat);
+  ammoStrip.position.set(0.03, 0.055, 0.09);
+  slideGroup.add(sightFrame, sightDot, ammoStrip);
 
   // Twin glowing cyan accelerator rails + magenta core strip for Quantum Rail Carbine
   if (weaponId === 'railgun') {
@@ -188,12 +199,12 @@ export function buildWeaponRig(weaponId, assets, accentHex = null) {
       new THREE.MeshBasicMaterial({ color: 0xff2e93 })
     );
     coreStrip.position.set(0, 0.055, 0.34);
-    group.add(leftRail, rightRail, coreStrip);
+    slideGroup.add(leftRail, rightRail, coreStrip);
   }
 
   // Exact world-trackable muzzle tip + tiny glowing barrel accent
   muzzleTip.position.set(0, 0.04, spec.muzzleZ || 0.34);
   group.add(muzzleTip);
 
-  return { group, muzzleTip };
+  return { group, muzzleTip, slideGroup };
 }

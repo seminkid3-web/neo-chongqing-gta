@@ -218,6 +218,9 @@ let hitstopTimer = 0;
 let camFovKick = 0;
 let recoilPitchOffset = 0;
 let camRollKick = 0;
+let impactPulse = 0;
+let camTransitionLerp = 1.0;
+let headbobTime = 0;
 let driftAccum = 0;
 let nearMissCooldown = 0;
 let gunHeatCooldown = 0;
@@ -656,6 +659,8 @@ function handleInteractOrVehicle() {
     player.heading = v.heading;
     if (player.charHandle) player.charHandle.body.setTranslation({ x: player.x, y: player.y + 0.9, z: player.z }, true);
     player.vehicle = null;
+    player.invulnTimer = Math.max(player.invulnTimer, 0.85);
+    camTransitionLerp = 0.08;
     v.driverType = 'none';
     v.isOccupied = false;
     player.setVisible(true);
@@ -674,6 +679,7 @@ function handleInteractOrVehicle() {
   }
   player.vehicle = near;
   player.isAds = false;
+  camTransitionLerp = 0.08;
   near.driverType = 'player';
   near.isOccupied = true;
   player.setVisible(false);
@@ -763,7 +769,11 @@ function raycastAim(maxRange = 64, spreadAngle = 0) {
       const hy = aimOrigin.y + aimDir.y * tNear;
       if (hy >= 0 && hy <= (b.maxY || 40)) {
         bestT = tNear;
-        bestHit = { kind: 'building', idx: i, obj: b, x: aimOrigin.x + aimDir.x * tNear, y: hy, z: aimOrigin.z + aimDir.z * tNear };
+        const hx = aimOrigin.x + aimDir.x * tNear;
+        const hz = aimOrigin.z + aimDir.z * tNear;
+        const nx = t1 >= t3 ? (aimDir.x > 0 ? -1 : 1) : 0;
+        const nz = t3 > t1 ? (aimDir.z > 0 ? -1 : 1) : 0;
+        bestHit = { kind: 'building', idx: i, obj: b, x: hx, y: hy, z: hz, nx, ny: 0, nz };
       }
     }
   }
@@ -772,7 +782,7 @@ function raycastAim(maxRange = 64, spreadAngle = 0) {
     const tG = (0.05 - aimOrigin.y) / aimDir.y;
     if (tG > 1.0 && tG < bestT) {
       bestT = tG;
-      bestHit = { kind: 'ground', idx: -1, obj: null, x: aimOrigin.x + aimDir.x * tG, y: 0.05, z: aimOrigin.z + aimDir.z * tG };
+      bestHit = { kind: 'ground', idx: -1, obj: null, x: aimOrigin.x + aimDir.x * tG, y: 0.05, z: aimOrigin.z + aimDir.z * tG, nx: 0, ny: 1, nz: 0 };
     }
   }
 
@@ -905,6 +915,7 @@ function handleMeleeAttack() {
     effects.addShake(isFinisher ? 0.34 : 0.16);
     camFovKick = Math.min(3.5, camFovKick + (isFinisher ? 2.6 : 0.9));
     camRollKick += (triggered.step === 1 ? -1 : 1) * (isFinisher ? 0.028 : 0.014);
+    if (isFinisher || killed) impactPulse = Math.max(impactPulse, isFinisher ? 0.85 : 0.6);
     hud.flashHitmarker(killed ? 'kill' : isFinisher ? 'crit' : 'hit');
     audio.playHitmarker(killed, isFinisher);
     hitstopTimer = killed || isFinisher ? 0.052 : 0.026;
@@ -1048,6 +1059,7 @@ function handleFire() {
       }
     } else if (h.kind === 'building' || h.kind === 'ground') {
       effects.spawnHitImpact(h.x, h.y, h.z, false, { dirX: fx, dirZ: fz });
+      effects.spawnBulletMark?.(h.x, h.y, h.z, h.nx ?? 0, h.ny ?? 1, h.nz ?? 0);
     }
   }
 
@@ -1061,9 +1073,9 @@ function handleFire() {
 
   if (anyHit) {
     hud.flashHitmarker(anyKill ? 'kill' : anyHeadshot ? 'crit' : 'hit');
-    if (anyHeadshot) audio.playHeadshot();
+    if (anyHeadshot) { audio.playHeadshot(); impactPulse = Math.max(impactPulse, 0.72); }
     else audio.playHitmarker(anyKill, anyHeadshot);
-    if (anyKill) hitstopTimer = 0.042;
+    if (anyKill) { hitstopTimer = 0.042; impactPulse = Math.max(impactPulse, 0.65); }
     else if (anyHeadshot || isHeavyGun) hitstopTimer = 0.024;
   }
   if (player.ammoInMag[spec.id] === 0 && (player.ammoReserve[spec.id] || 0) > 0) {
@@ -1074,6 +1086,7 @@ function handleFire() {
 
 function applyExplosionDamage(ex, ez, radius, dmg) {
   camFovKick = Math.min(3.5, camFovKick + 2.8);
+  impactPulse = Math.max(impactPulse, 1.0);
   const cops = police.getFootCops();
   for (let ci = 0; ci < cops.length; ci++) {
     const c = cops[ci];
@@ -1617,6 +1630,7 @@ function animate(now) {
       audio.playPlayerHit(hadArmor);
       effects.addShake(0.24);
       camRollKick += (Math.random() < 0.5 ? -1 : 1) * 0.02;
+      impactPulse = Math.max(impactPulse, hadArmor ? 0.45 : 0.78);
       if (player.hp <= 0) triggerEndState('wasted');
     };
 
@@ -1703,6 +1717,8 @@ function animate(now) {
     recoilPitchOffset *= Math.exp(-14 * dt);
     camFovKick *= Math.exp(-11 * dt);
     camRollKick *= Math.exp(-12 * dt);
+    impactPulse *= Math.exp(-9 * dt);
+    camTransitionLerp = Math.min(1.0, camTransitionLerp + dt * 2.2);
 
     const shake = effects.consumeShake();
     const sx = (Math.random() - 0.5) * shake * 0.6;
@@ -1713,7 +1729,7 @@ function animate(now) {
       camera.position.set(v.x + fx * 0.5 + sx, v.y + v.roofY + 0.1 + sy, v.z + fz * 0.5);
       camera.lookAt(v.x + fx * 30, v.y + 1.0, v.z + fz * 30);
     } else if (player.vehicle) {
-      const dist = cameraMode === 0 ? 9.6 : 6.6;
+      const dist = (cameraMode === 0 ? 9.6 : 6.6) + boostAmt * 1.35;
       const height = cameraMode === 0 ? 3.4 : 2.5;
       tmpTarget.set(player.x, player.y + 1.15, player.z);
       tmpCamPos.set(
@@ -1721,7 +1737,7 @@ function animate(now) {
         tmpTarget.y + Math.sin(camPitch) * dist + height * 0.3,
         tmpTarget.z + Math.cos(camYaw) * Math.cos(camPitch) * dist
       );
-      camera.position.lerp(tmpCamPos, Math.min(1, 10 * dt));
+      camera.position.lerp(tmpCamPos, Math.min(1, (6.5 + camTransitionLerp * 5.0) * dt));
       camera.position.x += sx;
       camera.position.y += sy;
       camera.lookAt(tmpTarget);
@@ -1734,17 +1750,28 @@ function animate(now) {
       const camFwdX = -Math.sin(camYaw);
       const camFwdZ = -Math.cos(camYaw);
 
+      // Subtle grounded walk/sprint headbob (damped to 0 while aiming/ADS!)
+      const footSpd = Math.hypot(player.vx, player.vz);
+      if (player.onGround && footSpd > 1.2 && !player.isAds) {
+        headbobTime += dt * (footSpd > 7.5 ? 12.5 : 8.5);
+      }
+      const bobAmt = (player.onGround && !player.isAds && footSpd > 1.2)
+        ? Math.min(1, footSpd / 10) * (1 - shoulderBlend * 0.9) * 0.045
+        : 0;
+      const bobY = Math.sin(headbobTime) * bobAmt;
+      const bobX = Math.cos(headbobTime * 0.5) * bobAmt * 0.5;
+
       tmpTarget.set(
-        player.x + camRightX * rightOff + camFwdX * (shoulderBlend * 8.0),
-        player.y + THREE.MathUtils.lerp(1.42, 1.56, shoulderBlend) - Math.sin(effPitch) * (shoulderBlend * 4.5),
-        player.z + camRightZ * rightOff + camFwdZ * (shoulderBlend * 8.0)
+        player.x + camRightX * (rightOff + bobX) + camFwdX * (shoulderBlend * 8.0),
+        player.y + THREE.MathUtils.lerp(1.42, 1.56, shoulderBlend) + bobY * 0.6 - Math.sin(effPitch) * (shoulderBlend * 4.5),
+        player.z + camRightZ * (rightOff + bobX) + camFwdZ * (shoulderBlend * 8.0)
       );
       tmpCamPos.set(
-        player.x + camRightX * rightOff + Math.sin(camYaw) * Math.cos(effPitch) * dist,
-        player.y + 1.58 + Math.sin(effPitch) * dist * 0.85,
-        player.z + camRightZ * rightOff + Math.cos(camYaw) * Math.cos(effPitch) * dist
+        player.x + camRightX * (rightOff + bobX) + Math.sin(camYaw) * Math.cos(effPitch) * dist,
+        player.y + 1.58 + bobY + Math.sin(effPitch) * dist * 0.85,
+        player.z + camRightZ * (rightOff + bobX) + Math.cos(camYaw) * Math.cos(effPitch) * dist
       );
-      camera.position.lerp(tmpCamPos, Math.min(1, 13 * dt));
+      camera.position.lerp(tmpCamPos, Math.min(1, (7.5 + camTransitionLerp * 6.0) * dt));
       camera.position.x += sx;
       camera.position.y += sy;
       camera.lookAt(tmpTarget);
@@ -1752,7 +1779,7 @@ function animate(now) {
     if (Math.abs(camRollKick) > 0.0005) camera.rotateZ(camRollKick);
 
     const targetFov = (player.vehicle
-      ? 62 + Math.min(16, Math.abs(player.vehicle.speed) * 0.28)
+      ? 62 + Math.min(16, Math.abs(player.vehicle.speed) * 0.28) + boostAmt * 4.5
       : THREE.MathUtils.lerp(60, player.isAds ? 46 : 52, shoulderBlend)) + camFovKick;
     camera.fov += (targetFov - camera.fov) * Math.min(1, 12 * dt);
     camera.updateProjectionMatrix();
@@ -1844,6 +1871,7 @@ function renderFrame(time, boostAmt) {
   if (gradePass) {
     gradePass.uniforms.uTime.value = time;
     gradePass.uniforms.uBoost.value += (boostAmt - gradePass.uniforms.uBoost.value) * 0.14;
+    if (gradePass.uniforms.uImpact) gradePass.uniforms.uImpact.value = impactPulse;
   }
   if (composer && bloomPass && bloomPass.enabled) {
     const prevAuto = renderer.info.autoReset;

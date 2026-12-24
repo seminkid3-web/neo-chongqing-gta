@@ -101,6 +101,7 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
       visorColor: isSwatOfficer ? 0xff2e4c : 0x2aa8ff,
       castShadow: false,
       yawFix: Math.PI,
+      archetype: isSwatOfficer ? 'swat' : 'police',
     });
     char.root.position.set(x, 0, z);
 
@@ -635,6 +636,7 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
         c.weaponRig.group.visible = false;
         effects.spawnPickup('cash', c.x, 0.2, c.z, c.isSwatOfficer ? 320 : 180);
         effects.spawnPickup('ammo', c.x + 0.6, 0.2, c.z - 0.4, 1);
+        effects.spawnBloodPool?.(c.x, 0.04, c.z, c.isSwatOfficer ? 1.55 : 1.35);
         return true;
       }
       return false;

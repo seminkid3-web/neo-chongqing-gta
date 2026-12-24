@@ -203,6 +203,102 @@ export function createEffectsSystem(scene, sprites) {
   });
   let grenCursor = 0;
 
+  // ---- 8. Persistent World-Space Decal Pools (Instanced, 0 idle draw calls!) ----
+  const decalGroundGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI * 0.5);
+  const decalWallGeo = new THREE.PlaneGeometry(1, 1);
+  const decalObj = new THREE.Object3D();
+
+  const makeDecalMat = (tex, opacity = 0.85, factor = -2) => new THREE.MeshBasicMaterial({
+    map: tex || sprites.glow,
+    transparent: true,
+    opacity,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: factor,
+    polygonOffsetUnits: -2,
+    side: THREE.DoubleSide,
+  });
+
+  const initInstZero = (mesh, count) => {
+    decalObj.scale.set(0, 0, 0);
+    decalObj.updateMatrix();
+    for (let i = 0; i < count; i++) mesh.setMatrixAt(i, decalObj.matrix);
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    scene.add(mesh);
+  };
+
+  const MAX_SKIDS = 96;
+  const skidMesh = new THREE.InstancedMesh(decalGroundGeo, makeDecalMat(sprites.skid, 0.72, -2), MAX_SKIDS);
+  initInstZero(skidMesh, MAX_SKIDS);
+  let skidCursor = 0;
+
+  const MAX_SCORCHES = 16;
+  const scorchMesh = new THREE.InstancedMesh(decalGroundGeo, makeDecalMat(sprites.scorch, 0.9, -3), MAX_SCORCHES);
+  initInstZero(scorchMesh, MAX_SCORCHES);
+  let scorchCursor = 0;
+
+  const MAX_BLOOD_POOLS = 24;
+  const bloodPoolMesh = new THREE.InstancedMesh(decalGroundGeo, makeDecalMat(sprites.bloodPool, 0.86, -2), MAX_BLOOD_POOLS);
+  initInstZero(bloodPoolMesh, MAX_BLOOD_POOLS);
+  const bloodPools = Array.from({ length: MAX_BLOOD_POOLS }, () => ({ active: false, x: 0, y: 0, z: 0, targetScale: 1, prog: 1, yaw: 0 }));
+  let bloodCursor = 0;
+
+  const MAX_BULLET_MARKS = 48;
+  const bulletMarkMesh = new THREE.InstancedMesh(decalWallGeo, makeDecalMat(sprites.bulletHole, 0.92, -4), MAX_BULLET_MARKS);
+  initInstZero(bulletMarkMesh, MAX_BULLET_MARKS);
+  let bulletCursor = 0;
+
+  function spawnSkidMark(x, y, z, heading, width = 0.34, length = 1.15) {
+    decalObj.position.set(x, y + 0.032, z);
+    decalObj.rotation.set(0, heading, 0);
+    decalObj.scale.set(width, 1, length);
+    decalObj.updateMatrix();
+    skidMesh.setMatrixAt(skidCursor, decalObj.matrix);
+    skidCursor = (skidCursor + 1) % MAX_SKIDS;
+    skidMesh.instanceMatrix.needsUpdate = true;
+    skidMesh.visible = true;
+  }
+
+  function spawnScorchMark(x, y, z, radius = 3.2) {
+    decalObj.position.set(x, Math.max(0.035, y), z);
+    decalObj.rotation.set(0, Math.random() * Math.PI * 2, 0);
+    decalObj.scale.set(radius * 2, 1, radius * 2);
+    decalObj.updateMatrix();
+    scorchMesh.setMatrixAt(scorchCursor, decalObj.matrix);
+    scorchCursor = (scorchCursor + 1) % MAX_SCORCHES;
+    scorchMesh.instanceMatrix.needsUpdate = true;
+    scorchMesh.visible = true;
+  }
+
+  function spawnBloodPool(x, y, z, scale = 1.45) {
+    const bp = bloodPools[bloodCursor];
+    bloodCursor = (bloodCursor + 1) % MAX_BLOOD_POOLS;
+    bp.active = true;
+    bp.x = x; bp.y = Math.max(0.035, y); bp.z = z;
+    bp.targetScale = scale;
+    bp.prog = 0.12;
+    bp.yaw = Math.random() * Math.PI * 2;
+    bloodPoolMesh.visible = true;
+  }
+
+  function spawnBulletMark(x, y, z, nx = 0, ny = 1, nz = 0) {
+    const bx = x + nx * 0.035;
+    const by = y + ny * 0.035;
+    const bz = z + nz * 0.035;
+    decalObj.position.set(bx, by, bz);
+    decalObj.lookAt(bx + nx, by + ny, bz + nz);
+    decalObj.rotateZ(Math.random() * Math.PI * 2);
+    const s = 0.24 + Math.random() * 0.12;
+    decalObj.scale.set(s, s, 1);
+    decalObj.updateMatrix();
+    bulletMarkMesh.setMatrixAt(bulletCursor, decalObj.matrix);
+    bulletCursor = (bulletCursor + 1) % MAX_BULLET_MARKS;
+    bulletMarkMesh.instanceMatrix.needsUpdate = true;
+    bulletMarkMesh.visible = true;
+  }
+
   let steamTimer = 0;
 
   function spawnSmoke(x, y, z, scale = 1.0, colorHex = 0xcad6e8) {
@@ -374,6 +470,7 @@ export function createEffectsSystem(scene, sprites) {
     }
     spawnSparks(x, y + 1.5, z, 20);
     spawnShockRing(x, 0.25, z, 0xffa644, 15, 0.42, 0, 1, 0);
+    spawnScorchMark(x, 0.035, z, 3.2);
   }
 
   function spawnTracer(x1, y1, z1, x2, y2, z2, colorHex = 0x00f0ff, thickness = 1.0) {
@@ -494,6 +591,10 @@ export function createEffectsSystem(scene, sprites) {
     spawnShellCasing,
     spawnShockRing,
     spawnMeleeSlash,
+    spawnSkidMark,
+    spawnScorchMark,
+    spawnBloodPool,
+    spawnBulletMark,
     spawnMuzzleFlash,
     spawnHitImpact,
     spawnMeleeImpact,
@@ -521,6 +622,22 @@ export function createEffectsSystem(scene, sprites) {
         muzzleLightTimer -= dt;
         muzzleLight.intensity = Math.max(0, (muzzleLightTimer / 0.06) * 28);
       }
+
+      let bloodDirty = false;
+      for (let i = 0; i < MAX_BLOOD_POOLS; i++) {
+        const bp = bloodPools[i];
+        if (!bp.active || bp.prog >= 1) continue;
+        bp.prog = Math.min(1, bp.prog + dt * 1.65);
+        const e = 1 - Math.pow(1 - bp.prog, 2.2);
+        const sc = bp.targetScale * (0.25 + e * 0.75);
+        decalObj.position.set(bp.x, bp.y, bp.z);
+        decalObj.rotation.set(0, bp.yaw, 0);
+        decalObj.scale.set(sc, 1, sc);
+        decalObj.updateMatrix();
+        bloodPoolMesh.setMatrixAt(i, decalObj.matrix);
+        bloodDirty = true;
+      }
+      if (bloodDirty) bloodPoolMesh.instanceMatrix.needsUpdate = true;
 
       if (steamVents && steamVents.length > 0) {
         steamTimer -= dt;

@@ -23,7 +23,67 @@ function getCharShadowMat() {
   return charShadowMat;
 }
 
-export function instantiateRiggedChar(gltf, { bodyTint = 0x8ea4be, visorColor = 0x00f0ff, castShadow = false, yawFix = Math.PI } = {}) {
+const gearDarkMat = new THREE.MeshStandardMaterial({ color: 0x121822, roughness: 0.42, metalness: 0.72 });
+const gearBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+
+function applyRimLight(material, rimHex) {
+  const rimCol = new THREE.Color(rimHex);
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uRimColor = { value: rimCol };
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uRimColor;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        /* glsl */ `
+        #include <emissivemap_fragment>
+        float rim = pow(1.0 - clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0), 3.0);
+        totalEmissiveRadiance += uRimColor * rim * 0.55;
+        `
+      );
+  };
+  material.customProgramCacheKey = () => 'char-rim-v1';
+}
+
+function attachArchetypeGear(bones, root, archetype, visorColor) {
+  const torso = bones.Spine2 || bones.Spine1 || root;
+  const head = bones.Head || root;
+  const glowMat = new THREE.MeshBasicMaterial({ color: visorColor });
+  const addBox = (parent, sx, sy, sz, x, y, z, mat) => {
+    const m = new THREE.Mesh(gearBoxGeo, mat);
+    m.scale.set(sx, sy, sz);
+    m.position.set(x, y, z);
+    parent.add(m);
+  };
+  // Bone local units vary slightly on Mixamo rigged GLBs (~0.01 vs 1.0); use bone world-agnostic root-relative scale factor
+  const s = bones.Spine2 && Math.abs(bones.Spine2.position.y) > 3 ? 100 : 1;
+
+  if (archetype === 'protagonist') {
+    addBox(torso, 0.24 * s, 0.28 * s, 0.1 * s, 0, 0.08 * s, -0.15 * s, gearDarkMat);
+    addBox(torso, 0.04 * s, 0.22 * s, 0.03 * s, 0, 0.08 * s, -0.205 * s, glowMat);
+    addBox(torso, 0.28 * s, 0.035 * s, 0.18 * s, 0, 0.24 * s, 0, glowMat);
+  } else if (archetype === 'police' || archetype === 'swat') {
+    addBox(torso, 0.34 * s, 0.3 * s, 0.24 * s, 0, 0.07 * s, 0, gearDarkMat);
+    addBox(torso, 0.18 * s, 0.035 * s, 0.02 * s, 0, 0.14 * s, 0.125 * s, glowMat);
+    if (archetype === 'swat') {
+      addBox(torso, 0.16 * s, 0.12 * s, 0.22 * s, 0.22 * s, 0.18 * s, 0, gearDarkMat);
+      addBox(torso, 0.16 * s, 0.12 * s, 0.22 * s, -0.22 * s, 0.18 * s, 0, gearDarkMat);
+    }
+  } else if (archetype === 'triad' || archetype === 'boss') {
+    addBox(torso, 0.18 * s, 0.12 * s, 0.22 * s, -0.21 * s, 0.18 * s, 0, gearDarkMat);
+    addBox(torso, 0.19 * s, 0.03 * s, 0.23 * s, -0.21 * s, 0.23 * s, 0, glowMat);
+    addBox(torso, 0.045 * s, 0.26 * s, 0.04 * s, 0, 0.07 * s, -0.14 * s, glowMat);
+    if (archetype === 'boss') {
+      const goldMat = new THREE.MeshBasicMaterial({ color: 0xffd166 });
+      addBox(torso, 0.2 * s, 0.13 * s, 0.24 * s, 0.22 * s, 0.2 * s, 0, gearDarkMat);
+      addBox(torso, 0.21 * s, 0.035 * s, 0.25 * s, 0.22 * s, 0.26 * s, 0, goldMat);
+    }
+  } else if (archetype === 'vendor') {
+    addBox(head, 0.24 * s, 0.025 * s, 0.28 * s, 0, 0.11 * s, 0.04 * s, glowMat);
+    addBox(torso, 0.28 * s, 0.28 * s, 0.03 * s, 0, -0.04 * s, 0.13 * s, gearDarkMat);
+  }
+}
+
+export function instantiateRiggedChar(gltf, { bodyTint = 0x8ea4be, visorColor = 0x00f0ff, castShadow = false, yawFix = Math.PI, archetype = 'citizen' } = {}) {
   const root = new THREE.Group();
   const model = cloneSkinned(gltf.scene);
   model.rotation.y = yawFix;
@@ -51,10 +111,15 @@ export function instantiateRiggedChar(gltf, { bodyTint = 0x8ea4be, visorColor = 
       const m = obj.material.clone();
       if (m.color) m.color.multiply(new THREE.Color(bodyTint));
       m.envMapIntensity = 0.55;
+      applyRimLight(m, visorColor);
       obj.material = m;
       if (m.emissive) bodyMats.push(m);
     }
   });
+
+  if (archetype !== 'citizen') {
+    attachArchetypeGear(bones, root, archetype, visorColor);
+  }
 
   let wasFlashing = false;
   function setHitFlash(amount, colorHex = 0xff2244) {
@@ -103,7 +168,11 @@ export function instantiateRiggedChar(gltf, { bodyTint = 0x8ea4be, visorColor = 
     currentAnim = key;
   }
 
-  return { root, model, bones, mixer, setAnim, setHitFlash };
+  function hasAnim(name) {
+    return !!actions[name.toLowerCase()];
+  }
+
+  return { root, model, bones, mixer, setAnim, hasAnim, setHitFlash };
 }
 
 /**
@@ -132,6 +201,9 @@ export function applyCombatBonePose(bones, state) {
     gestureTime = 0,
     collapseProgress = 0, // 0..1 smooth knee-buckle collapse
     dodgePhase = 0, // 0..1 crisp tactical dash-roll pose
+    breathTime = 0, // subtle living chest breathing
+    strafeTwist = 0, // upper/lower body separation while aiming & strafing
+    adsCrouch = 0, // subtle tactical knee bend while ADS
   } = state;
 
   // 0. Multi-Style Cinematic Death Collapse
@@ -399,6 +471,26 @@ export function applyCombatBonePose(bones, state) {
       if (s < 0 && bones.RightArm) bones.RightArm.rotation.x -= f * 0.72;
     }
   }
+  // 7. Living Idle Breathing, Aim-Strafe Hip/Torso Separation & ADS Tactical Crouch
+  if (breathTime > 0) {
+    const b = Math.sin(breathTime * 2.1);
+    if (bones.Spine1) bones.Spine1.rotation.x += b * 0.022;
+    if (bones.Spine2) bones.Spine2.rotation.x += b * 0.028;
+    if (bones.RightArm) bones.RightArm.rotation.z -= b * 0.018;
+    if (bones.LeftArm) bones.LeftArm.rotation.z += b * 0.018;
+  }
+  if (Math.abs(strafeTwist) > 0.01) {
+    if (bones.Hips) bones.Hips.rotation.y += strafeTwist * 0.42;
+    if (bones.Spine1) bones.Spine1.rotation.y -= strafeTwist * 0.22;
+    if (bones.Spine2) bones.Spine2.rotation.y -= strafeTwist * 0.2;
+  }
+  if (adsCrouch > 0.01) {
+    if (bones.LeftUpLeg) bones.LeftUpLeg.rotation.x -= adsCrouch * 0.16;
+    if (bones.LeftLeg) bones.LeftLeg.rotation.x += adsCrouch * 0.28;
+    if (bones.RightUpLeg) bones.RightUpLeg.rotation.x -= adsCrouch * 0.14;
+    if (bones.RightLeg) bones.RightLeg.rotation.x += adsCrouch * 0.24;
+    if (bones.Spine1) bones.Spine1.rotation.x += adsCrouch * 0.08;
+  }
 }
 
 const _handWorld = new THREE.Vector3();
@@ -411,6 +503,7 @@ export function createPlayer(scene, assets, physics, startX = -4.5, startZ = 22)
     visorColor: 0x00f0ff,
     castShadow: true,
     yawFix: Math.PI,
+    archetype: 'protagonist',
   });
   char.root.position.set(startX, 0, startZ);
   scene.add(char.root);
@@ -429,9 +522,13 @@ export function createPlayer(scene, assets, physics, startX = -4.5, startZ = 22)
 
   const player = {
     mesh: char.root,
+    model: char.model,
     bones: char.bones,
     mixer: char.mixer,
     setAnim: char.setAnim,
+    breathClock: 0,
+    bankRoll: 0,
+    strafeTwist: 0,
     weaponAnchor,
     weaponRigs,
     charHandle,
@@ -708,6 +805,12 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
   }
 
   player.airborneBlend += ((player.onGround ? 0 : 1) - player.airborneBlend) * Math.min(1, 12 * dt);
+  player.breathClock = (player.breathClock || 0) + dt;
+  const targetStrafe = isAimingNow && mag > 0.1 ? THREE.MathUtils.clamp(moveX * 0.9, -1, 1) : 0;
+  player.strafeTwist = (player.strafeTwist || 0) + (targetStrafe - (player.strafeTwist || 0)) * Math.min(1, 10 * dt);
+  const targetBank = !isAimingNow && mag > 0.1 ? THREE.MathUtils.clamp(-moveX * (sprint ? 0.1 : 0.055), -0.11, 0.11) : 0;
+  player.bankRoll = (player.bankRoll || 0) + (targetBank - (player.bankRoll || 0)) * Math.min(1, 9 * dt);
+  if (player.model) player.model.rotation.z = player.bankRoll;
 
   player.mixer.update(dt);
 
@@ -727,10 +830,18 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
     flinch: player.hitFlinch,
     hitVariant: 1,
     dodgePhase,
+    breathTime: player.breathClock,
+    strafeTwist: player.strafeTwist,
+    adsCrouch: player.isAds ? player.aimBlend : 0,
   });
 
   player.mesh.position.set(player.x, player.y, player.z);
   player.mesh.rotation.y = player.heading;
+
+  const activeRig = player.weaponRigs[player.currentWeapon];
+  if (activeRig?.slideGroup) {
+    activeRig.slideGroup.position.z = -player.recoil * 0.065;
+  }
 
   if (spec.isGun && player.bones.RightHand) {
     player.mesh.updateMatrixWorld(true);
@@ -798,6 +909,7 @@ export function createPedestrians(scene, assets, city, count = 14) {
       visorColor: role === 'triad' ? 0xff4275 : role === 'vendor' ? 0xffc94d : visors[i % visors.length],
       castShadow: false,
       yawFix: useXbot ? 0 : Math.PI,
+      archetype: role,
     });
     char.root.position.set(pos.x, SIDEWALK_HEIGHT, pos.z);
     char.setAnim(role === 'vendor' ? 'idle' : 'walk', 0.85);
@@ -808,6 +920,7 @@ export function createPedestrians(scene, assets, city, count = 14) {
       bones: char.bones,
       mixer: char.mixer,
       setAnim: char.setAnim,
+      hasAnim: char.hasAnim,
       setHitFlash: char.setHitFlash,
       role,
       name: role === 'vendor' ? '야시장 노점상' : role === 'triad' ? '구룡 갱단원' : '신충칭 시민',
@@ -849,6 +962,7 @@ export function spawnFleeingPed(scene, assets, x, z, awayX, awayZ, tough = false
     visorColor: tough ? 0xff3b5c : 0xffc94d,
     castShadow: false,
     yawFix: useXbot ? 0 : Math.PI,
+    archetype: tough ? 'triad' : 'citizen',
   });
   char.root.position.set(x, 0, z);
   char.setAnim('run', 1.1);
@@ -859,6 +973,7 @@ export function spawnFleeingPed(scene, assets, x, z, awayX, awayZ, tough = false
     bones: char.bones,
     mixer: char.mixer,
     setAnim: char.setAnim,
+    hasAnim: char.hasAnim,
     setHitFlash: char.setHitFlash,
     role: tough ? 'triad' : 'citizen',
     name: tough ? '분노한 차주' : '도망치는 운전자',
@@ -951,7 +1066,10 @@ export function damagePedestrian(ped, dmg, knockX, knockZ, effects, opts = {}) {
     ped.hitCooldown = 8.5;
     ped.speechTimer = 0;
     ped.deathStyle = isHeavy ? 'back_launch' : isCrit ? 'spin_fall' : 'crumple_fwd';
-    if (effects) effects.spawnPickup('cash', ped.x, SIDEWALK_HEIGHT, ped.z, ped.role === 'triad' ? 220 : 90 + Math.floor(Math.random() * 80));
+    if (effects) {
+      effects.spawnPickup('cash', ped.x, SIDEWALK_HEIGHT, ped.z, ped.role === 'triad' ? 220 : 90 + Math.floor(Math.random() * 80));
+      effects.spawnBloodPool?.(ped.x, SIDEWALK_HEIGHT + 0.025, ped.z, ped.role === 'triad' ? 1.45 : 1.25);
+    }
     return true;
   }
   return false;
@@ -1142,26 +1260,32 @@ export function updatePedestrians(peds, dt, time, player, vehicles, city, scene,
         p.speechTimer = 2.4;
       }
     } else if (p.state === 'cower') {
-      gesture = 'cower';
-      p.setAnim('idle', 1.0);
+      const hasSad = p.hasAnim && p.hasAnim('sad_pose');
+      gesture = hasSad ? 'none' : 'cower';
+      p.setAnim(hasSad ? 'sad_pose' : 'idle', 1.0);
       p.stateTimer -= dt;
       if (p.stateTimer <= 0) { p.state = 'flee'; p.fleeTimer = 5.0; }
     } else if (p.state === 'flee' || p.fleeTimer > 0) {
       p.fleeTimer -= dt;
       moveSpd = p.staggerTimer > 0 ? 1.5 : 6.6;
-      p.setAnim('run', 1.15);
+      const sneakStart = p.hasAnim && p.hasAnim('sneak_pose') && p.fleeTimer > 6.6;
+      p.setAnim(sneakStart ? 'sneak_pose' : 'run', sneakStart ? 1.2 : 1.15);
       if (p.fleeTimer <= 0) {
         if (p.temporary) { scene.remove(p.mesh); peds.splice(i, 1); continue; }
         p.state = p.role === 'vendor' ? 'vendor' : 'walk';
       }
     } else if (p.state === 'chat') {
-      gesture = 'chat';
-      p.setAnim('idle', 1.0);
+      const chatClip = p.hasAnim && (i % 2 === 0 ? p.hasAnim('agree') : p.hasAnim('headshake'))
+        ? (i % 2 === 0 ? 'agree' : 'headShake')
+        : null;
+      gesture = chatClip ? 'none' : 'chat';
+      p.setAnim(chatClip || 'idle', 1.0);
       p.stateTimer -= dt;
       if (p.stateTimer <= 0) { p.state = p.role === 'vendor' ? 'vendor' : 'walk'; p.chatPartner = null; }
     } else if (p.state === 'vendor') {
-      gesture = Math.sin(time + i) > 0.3 ? 'chat' : 'none';
-      p.setAnim('idle', 1.0);
+      const vendorClip = p.hasAnim && p.hasAnim('agree') && Math.sin(time * 0.6 + i) > 0.35 ? 'agree' : 'idle';
+      gesture = vendorClip === 'agree' ? 'none' : (Math.sin(time + i) > 0.3 ? 'chat' : 'none');
+      p.setAnim(vendorClip, 0.9);
       if (distToPlayer < 12 && p.speechTimer <= 0 && Math.random() < dt * 0.25) {
         p.speechText = '충칭 샤오미엔 ¥60 · [V] 구매!';
         p.speechTimer = 4.0;
