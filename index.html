@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23091020'/%3E%3Ctext x='50%25' y='56%25' text-anchor='middle' font-size='34' font-weight='900' fill='%2300f0ff' font-family='sans-serif'%3E%E9%BE%8D%3C/text%3E%3C/svg%3E" />
+  <title>신충칭 2089 — NEO CHONGQING</title>
+  <script type="module" crossorigin src="./assets/index-BTahhw3m.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-D_TKpG-H.css">
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+
+  <!-- Touch camera drag surface -->
+  <div id="cam-drag-zone"></div>
+
+  <!-- TITLE / LAUNCH SCREEN -->
+  <div id="title-screen">
+    <div class="title-card">
+      <div class="title-zh">新重慶 · 2089</div>
+      <h1 class="title-ko">신충칭</h1>
+      <p class="title-sub">모바일 오픈월드 사이버 GTA</p>
+
+      <div class="quality-row" role="group" aria-label="그래픽 품질">
+        <button class="q-btn" data-q="low">LOW</button>
+        <button class="q-btn active" data-q="high">HIGH</button>
+        <button class="q-btn" data-q="ultra">ULTRA</button>
+      </div>
+
+      <div id="load-bar-wrap" class="load-wrap">
+        <div id="load-label" class="load-label">에셋 로딩 중... 0%</div>
+        <div class="bar-track"><div id="load-fill" class="bar-fill armor" style="width:0%"></div></div>
+      </div>
+
+      <button id="btn-start" class="start-btn" disabled>로딩 중...</button>
+
+      <div class="title-hint">
+        <span>모바일: 사격 버튼 홀드 연사 + 드래그 조준 · 조준(ADS) · 격투 콤보</span>
+        <span>PC: WASD · 1~4 무기 · J/좌클릭 사격 · 우클릭 조준 · K 격투 · R 재장전 · F 탑승/상점</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- IN-GAME HUD -->
+  <div id="hud" class="hidden">
+    <!-- Dynamic TPS Crosshair & Hitmarker -->
+    <div id="crosshair" class="hidden">
+      <div class="ch-tick ch-t"></div>
+      <div class="ch-tick ch-b"></div>
+      <div class="ch-tick ch-l"></div>
+      <div class="ch-tick ch-r"></div>
+      <div class="ch-dot"></div>
+    </div>
+    <div id="hitmarker" class="hidden"></div>
+
+    <!-- Top Left: Minimap + HP/Armor + FPS -->
+    <div class="hud-tl">
+      <div class="minimap-wrap">
+        <canvas id="minimap-canvas" width="144" height="144"></canvas>
+        <div class="minimap-label">改裝● 軍火●</div>
+      </div>
+      <div class="vitals">
+        <div class="bar-track"><div id="hp-fill" class="bar-fill hp"></div></div>
+        <div class="bar-track"><div id="armor-fill" class="bar-fill armor"></div></div>
+        <div id="hud-fps" class="fps-badge">60 FPS</div>
+      </div>
+    </div>
+
+    <!-- Top Center: Active Mission Banner -->
+    <div id="mission-banner" class="hidden">
+      <div id="mission-title" class="m-title">현상금 사냥</div>
+      <div id="mission-detail" class="m-detail">남은 갱단 4명</div>
+    </div>
+
+    <!-- Top Right: Wanted Stars, Cash, Mission & Settings Buttons -->
+    <div class="hud-tr">
+      <div class="tr-row">
+        <div id="hud-stars" class="stars">
+          <span class="star">★</span><span class="star">★</span><span class="star">★</span><span class="star">★</span><span class="star">★</span>
+        </div>
+        <button id="btn-missions" class="icon-btn mission-ico" aria-label="미션">🎯</button>
+        <button id="btn-settings" class="icon-btn" aria-label="설정">⚙</button>
+      </div>
+      <div id="hud-cash" class="cash">¥2,500</div>
+      <div id="evade-bar-wrap" class="status-bar hidden">
+        <span>추격 회피 중</span>
+        <div class="bar-track"><div id="evade-bar-fill" class="bar-fill evade"></div></div>
+      </div>
+      <div id="bust-bar-wrap" class="status-bar bust hidden">
+        <span>체포 위험!</span>
+        <div class="bar-track"><div id="bust-bar-fill" class="bar-fill bust-f"></div></div>
+      </div>
+    </div>
+
+    <!-- Center Toast: District Name / Notifications -->
+    <div id="district-toast"></div>
+    <div id="context-prompt" class="hidden"></div>
+
+    <!-- On-Foot Weapon Switcher & Ammo Readout -->
+    <div id="weapon-cluster">
+      <div id="ammo-readout" class="ammo-readout">
+        <span id="weapon-name" class="w-name">네온 9mm 권총</span>
+        <span id="ammo-nums" class="w-ammo">12 / 96</span>
+      </div>
+      <div id="weapon-bar" class="weapon-bar">
+        <button class="w-slot" data-weapon="unarmed">1 격투</button>
+        <button class="w-slot active" data-weapon="pistol">2 권총</button>
+        <button class="w-slot" data-weapon="smg">3 SMG</button>
+        <button class="w-slot locked" data-weapon="shotgun">4 샷건</button>
+      </div>
+    </div>
+
+    <!-- Speedometer (only when driving) -->
+    <div id="speed-cluster" class="hidden">
+      <div id="veh-name" class="veh-name">용영 하이퍼카</div>
+      <div class="speed-row">
+        <span id="speed-num">000</span>
+        <span class="speed-unit">KM/H</span>
+      </div>
+      <div class="nitro-track"><div id="nitro-fill"></div></div>
+    </div>
+
+    <!-- LEFT: Virtual Joystick / Steer Buttons -->
+    <div id="joy-zone">
+      <div id="joy-base">
+        <div id="joy-knob"></div>
+      </div>
+      <div id="steer-buttons" style="display:none;">
+        <button id="btn-steer-l" class="touch-btn steer-b">◀</button>
+        <button id="btn-steer-r" class="touch-btn steer-b">▶</button>
+      </div>
+    </div>
+
+    <!-- RIGHT: Driving Controls -->
+    <div id="drive-controls" class="right-controls hidden">
+      <div class="rc-top-row">
+        <button id="btn-drive-fire" class="touch-btn mini fire-mini">사격</button>
+        <button id="btn-cam" class="touch-btn mini">시점</button>
+        <button id="btn-horn" class="touch-btn mini">경적</button>
+        <button id="btn-exit" class="touch-btn mini exit">하차</button>
+      </div>
+      <div class="rc-main-row">
+        <div class="rc-col">
+          <button id="btn-boost" class="touch-btn boost">부스트</button>
+          <button id="btn-drift" class="touch-btn drift">드리프트</button>
+        </div>
+        <div class="rc-col">
+          <button id="btn-brake" class="touch-btn brake">브레이크</button>
+          <button id="btn-gas" class="touch-btn gas">가속</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- RIGHT: On-Foot TPS Combat Controls -->
+    <div id="foot-controls" class="right-controls">
+      <div class="rc-top-row">
+        <button id="btn-reload" class="touch-btn mini">장전</button>
+        <button id="btn-aim" class="touch-btn mini aim">조준</button>
+        <button id="btn-enter" class="touch-btn mini enter">탑승</button>
+      </div>
+      <div class="rc-main-row">
+        <div class="rc-col">
+          <button id="btn-jump" class="touch-btn drift">점프</button>
+          <button id="btn-sprint" class="touch-btn boost">질주</button>
+        </div>
+        <div class="rc-col">
+          <button id="btn-melee" class="touch-btn melee">격투</button>
+          <button id="btn-fire" class="touch-btn fire">사격</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MISSIONS MODAL -->
+  <div id="mission-modal" class="modal-backdrop hidden">
+    <div class="settings-card">
+      <div class="settings-head">
+        <h2>🎯 신충칭 오픈월드 미션</h2>
+        <button id="btn-close-missions" class="icon-btn">✕</button>
+      </div>
+      <button class="mission-item" data-mission="bounty">
+        <div class="mi-head"><strong>현상금 사냥 · 구룡 갱단</strong><span class="mi-pay">+¥1,500</span></div>
+        <p>구룡 야시장에 출몰한 무장 갱단 4명을 제압하세요.</p>
+      </button>
+      <button class="mission-item" data-mission="checkpoint">
+        <div class="mi-head"><strong>네온 체크포인트 질주</strong><span class="mi-pay">+¥1,200</span></div>
+        <p>제한 시간 내에 신충칭 대로의 5개 네온 체크포인트를 돌파하세요.</p>
+      </button>
+      <button class="mission-item" data-mission="heist">
+        <div class="mi-head"><strong>황금 하이퍼카 강탈 배달</strong><span class="mi-pay">+¥2,000</span></div>
+        <p>스카이 금융구의 황금 하이퍼카를 탈취해 공안을 따돌리고 수리소로 배달하세요.</p>
+      </button>
+      <button id="btn-cancel-mission" class="action-wide danger">진행 중인 미션 취소</button>
+    </div>
+  </div>
+
+  <!-- CYBER ARMORY SHOP MODAL -->
+  <div id="armory-modal" class="modal-backdrop hidden">
+    <div class="settings-card">
+      <div class="settings-head">
+        <h2>🔫 賽博軍火 · 흑시장 무기 상점</h2>
+        <button id="btn-close-armory" class="icon-btn">✕</button>
+      </div>
+      <div class="armory-cash">보유 현금: <strong id="armory-cash-val">¥2,500</strong></div>
+      <button class="mission-item" data-buy="shotgun">
+        <div class="mi-head"><strong>전술 샷건 구매 (근접 6발 산탄)</strong><span class="mi-pay">¥1,000</span></div>
+        <p>강력한 근거리 산탄 화력과 넉백으로 도보 공안/갱단을 단숨에 제압합니다.</p>
+      </button>
+      <button class="mission-item" data-buy="ammo">
+        <div class="mi-head"><strong>전 무기 탄약 풀충전</strong><span class="mi-pay">¥250</span></div>
+        <p>보유 중인 권총·SMG·샷건 탄약을 최대치로 보급합니다.</p>
+      </button>
+      <button class="mission-item" data-buy="armor">
+        <div class="mi-head"><strong>사이버 케블라 방탄복 (100%)</strong><span class="mi-pay">¥400</span></div>
+        <p>총격전 피해를 65% 흡수하는 방탄복을 완충합니다.</p>
+      </button>
+      <button class="mission-item" data-buy="medkit">
+        <div class="mi-head"><strong>긴급 나노 치료제 (HP 100%)</strong><span class="mi-pay">¥300</span></div>
+        <p>체력을 즉시 100% 회복합니다.</p>
+      </button>
+    </div>
+  </div>
+
+  <!-- SETTINGS DRAWER -->
+  <div id="settings-modal" class="modal-backdrop hidden">
+    <div class="settings-card">
+      <div class="settings-head">
+        <h2>설정</h2>
+        <button id="btn-close-settings" class="icon-btn">✕</button>
+      </div>
+      <div class="setting-row">
+        <span>그래픽</span>
+        <div class="seg-group">
+          <button class="s-btn" data-set-q="low">LOW</button>
+          <button class="s-btn active" data-set-q="high">HIGH</button>
+          <button class="s-btn" data-set-q="ultra">ULTRA</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <span>시간/날씨</span>
+        <div class="seg-group">
+          <button class="s-btn active" data-weather="night">우천 야경</button>
+          <button class="s-btn" data-weather="dusk">황혼</button>
+          <button class="s-btn" data-weather="dawn">새벽 안개</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <span>조향 방식</span>
+        <div class="seg-group">
+          <button class="s-btn active" data-steer="joystick">조이스틱</button>
+          <button class="s-btn" data-steer="buttons">버튼</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <span>실시간 빗물 반사</span>
+        <div class="seg-group">
+          <button id="btn-toggle-refl" class="s-btn active">ON</button>
+          <button id="btn-toggle-drs" class="s-btn active">자동 최적화</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <span>사운드</span>
+        <div class="seg-group">
+          <button id="btn-toggle-sfx" class="s-btn active">효과음 ON</button>
+          <button id="btn-toggle-radio" class="s-btn active">라디오 ON</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <button id="btn-spawn-car" class="action-wide">용영 하이퍼카 호출</button>
+        <button id="btn-reset-pos" class="action-wide danger">네온 광장 복귀</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- BUSTED / WASTED OVERLAY -->
+  <div id="end-overlay" class="hidden">
+    <div class="end-inner">
+      <div id="end-title" class="end-title">WASTED</div>
+      <div id="end-sub" class="end-sub">사망</div>
+      <button id="btn-respawn" class="start-btn">재시작</button>
+    </div>
+  </div>
+
+</body>
+</html>
