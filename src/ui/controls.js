@@ -123,6 +123,11 @@ export function createControls({ onAction, onCameraDrag }) {
   bindTapButton('btn-aim', 'toggle_ads');
   bindTapButton('btn-reload', 'reload');
   bindTapButton('btn-enter', 'interact');
+  bindTapButton('btn-overdrive', 'overdrive');
+  bindTapButton('btn-drive-overdrive', 'overdrive');
+  bindTapButton('btn-grenade', 'grenade');
+  bindTapButton('btn-dodge', 'dodge');
+  bindTapButton('btn-radio', 'radio');
   bindTapButton('btn-npc-greet', 'npc:greet');
   bindTapButton('btn-npc-provoke', 'npc:provoke');
   bindTapButton('btn-npc-buy', 'npc:buy');
@@ -230,11 +235,16 @@ export function createControls({ onAction, onCameraDrag }) {
     if (code === 'KeyG') onAction('npc:greet');
     if (code === 'KeyB') onAction('npc:provoke');
     if (code === 'KeyV') onAction('npc:buy');
+    if (code === 'KeyT') onAction('overdrive');
+    if (code === 'KeyZ') onAction('grenade');
+    if (code === 'KeyX') onAction('dodge');
+    if (code === 'KeyN') onAction('radio');
     if (code === 'Space') onAction('jump');
     if (code === 'Digit1') onAction('weapon:unarmed');
     if (code === 'Digit2') onAction('weapon:pistol');
     if (code === 'Digit3') onAction('weapon:smg');
     if (code === 'Digit4') onAction('weapon:shotgun');
+    if (code === 'Digit5') onAction('weapon:railgun');
   });
 
   window.addEventListener('keyup', (e) => {

@@ -7,7 +7,7 @@ import * as THREE from 'three';
  * Slot 2: Pulse SMG (unlocked at start with reserve ammo, refill/upgrade at Armory)
  * Slot 3: Tactical Shotgun (unlocked at Armory or dropped by SWAT/bounties)
  */
-export const WEAPON_LIST = ['unarmed', 'pistol', 'smg', 'shotgun'];
+export const WEAPON_LIST = ['unarmed', 'pistol', 'smg', 'shotgun', 'railgun'];
 
 export const WEAPON_SPECS = {
   unarmed: {
@@ -91,6 +91,27 @@ export const WEAPON_SPECS = {
     muzzleZ: 0.48,
     cost: 1000,
   },
+  railgun: {
+    id: 'railgun',
+    koName: '양자 레일 카빈',
+    shortName: '레일건',
+    isGun: true,
+    twoHanded: true,
+    damage: 82,
+    fireRate: 0.45,
+    range: 96,
+    pellets: 1,
+    spread: 0.002,
+    magSize: 8,
+    reloadTime: 1.55,
+    recoilKick: 0.85,
+    auto: true,
+    tracerColor: 0xff2e93,
+    muzzleColor: 0x00f0ff,
+    scale: 1.28,
+    muzzleZ: 0.58,
+    cost: 2800,
+  },
 };
 
 const gunmetalMat = new THREE.MeshStandardMaterial({
@@ -120,7 +141,9 @@ export function buildWeaponRig(weaponId, assets, accentHex = null) {
 
   const accent = accentHex ?? spec.tracerColor ?? 0x00f0ff;
   const railMat = new THREE.MeshBasicMaterial({ color: accent });
-  const srcGltf = assets?.weapons?.[weaponId];
+  const srcGltf = weaponId === 'railgun'
+    ? (assets?.weapons?.shotgun || assets?.weapons?.smg)
+    : assets?.weapons?.[weaponId];
 
   if (srcGltf && srcGltf.scene) {
     const model = srcGltf.scene.clone(true);
@@ -150,6 +173,22 @@ export function buildWeaponRig(weaponId, assets, accentHex = null) {
     grip.position.set(0, -0.05, 0);
     grip.rotation.x = 0.25;
     group.add(body, rail, grip);
+  }
+
+  // Twin glowing cyan accelerator rails + magenta core strip for Quantum Rail Carbine
+  if (weaponId === 'railgun') {
+    const accelGeo = new THREE.BoxGeometry(0.018, 0.022, 0.44);
+    const accelMat = new THREE.MeshBasicMaterial({ color: 0x00f0ff });
+    const leftRail = new THREE.Mesh(accelGeo, accelMat);
+    leftRail.position.set(-0.028, 0.055, 0.34);
+    const rightRail = new THREE.Mesh(accelGeo, accelMat);
+    rightRail.position.set(0.028, 0.055, 0.34);
+    const coreStrip = new THREE.Mesh(
+      new THREE.BoxGeometry(0.012, 0.014, 0.42),
+      new THREE.MeshBasicMaterial({ color: 0xff2e93 })
+    );
+    coreStrip.position.set(0, 0.055, 0.34);
+    group.add(leftRail, rightRail, coreStrip);
   }
 
   // Exact world-trackable muzzle tip + tiny glowing barrel accent

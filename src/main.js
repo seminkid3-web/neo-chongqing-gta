@@ -30,7 +30,8 @@ import {
   updatePedestrians,
 } from './engine/player.js';
 import { createPoliceSystem } from './engine/police.js';
-import { createMissionSystem } from './engine/missions.js';
+import { createMissionSystem, MISSION_CATALOG } from './engine/missions.js';
+import { createProgressionSystem } from './engine/progression.js';
 import { createEffectsSystem } from './engine/effects.js';
 import { createAudioEngine } from './engine/audio.js';
 import { createControls } from './ui/controls.js';
@@ -186,6 +187,7 @@ let effects = null;
 let audio = null;
 let police = null;
 let missions = null;
+let progression = null;
 let hud = null;
 let player = null;
 let vehicles = [];
@@ -213,6 +215,8 @@ let sceneTriangles = 0;
 let shadowInitialized = false;
 let jumpRequested = false;
 let hitstopTimer = 0;
+let driftAccum = 0;
+let nearMissCooldown = 0;
 
 // Reusable raycast / aiming vectors (zero GC inside animate!)
 const aimOrigin = new THREE.Vector3();
@@ -256,11 +260,15 @@ async function boot() {
 
     effects = createEffectsSystem(scene, sprites);
     audio = createAudioEngine();
+    progression = createProgressionSystem();
     police = createPoliceSystem(scene, city, sprites, assets, physics);
-    missions = createMissionSystem(scene, city, assets, sprites, physics);
+    missions = createMissionSystem(scene, city, assets, sprites, physics, progression);
     hud = createHUD(city);
 
     player = createPlayer(scene, assets, physics, -4.5, 22);
+    progression.applyToPlayer(player);
+    hud.setRadioLabel(audio.getRadioName());
+    refreshMissionModal();
     peds = createPedestrians(scene, assets, city, isMobile ? 10 : 14);
 
     // Spawn Hero Concept Hypercar + Distinct Taxi / SUV / Police Cruiser right on the avenue!
@@ -312,7 +320,21 @@ async function boot() {
             audio.playReload();
             hud.showNotification('재장전 중...');
           }
+        } else if (action === 'overdrive') {
+          progression.toggleOverdrive(audio, hud);
+        } else if (action === 'grenade') {
+          handleThrowGrenade();
+        } else if (action === 'dodge') {
+          const fi = controls.getFootInput();
+          if (player.triggerDodge(fi.moveX, fi.moveZ, camYaw)) {
+            audio.playMelee(false);
+          }
+        } else if (action === 'radio') {
+          const st = audio.cycleRadio();
+          hud.setRadioLabel(st);
+          hud.showNotification(`📻 ${st}`);
         } else if (action === 'missions') {
+          refreshMissionModal();
           document.getElementById('mission-modal')?.classList.toggle('hidden');
         } else if (action === 'jump') jumpRequested = true;
         else if (action === 'reset') respawnAtPlaza();
@@ -463,9 +485,43 @@ window.__GAME_STATS__ = () => ({
   isAds: !!player?.isAds,
   footCops: police?.getFootCops()?.length || 0,
   activeChunks: city?.getActiveChunkCount?.() || 0,
+  rank: progression?.getRankInfo()?.lv || 1,
+  xp: progression?.getRankInfo()?.xp || 0,
+  overdriveEnergy: Math.round(progression?.getOverdriveEnergy?.() || 0),
+  overdriveActive: !!progression?.isOverdriveActive?.(),
+  grenades: player?.grenades ?? 0,
+  activeMission: missions?.getActiveId?.() || null,
+  completedMissions: progression?.getCompletedCount?.() || 0,
+  streetEvent: !!missions?.getStreetEventObjective?.(),
   fps: Math.round(fps),
 });
 window.__SET_PAUSED__ = (v) => { isPaused = !!v; };
+
+function refreshMissionModal() {
+  const listEl = document.getElementById('mission-list');
+  if (!listEl || !missions) return;
+  listEl.innerHTML = '';
+  for (const m of MISSION_CATALOG) {
+    const done = progression?.isMissionCompleted?.(m.id);
+    const btn = document.createElement('button');
+    btn.className = `mission-item${done ? ' done' : ''}`;
+    btn.dataset.mission = m.id;
+    btn.innerHTML = `
+      <div class="mi-head">
+        <strong><span class="mi-ch">${m.ch}</span>${m.title}${done ? ' ✓' : ''}</strong>
+        <span class="mi-pay">+¥${m.reward.toLocaleString()}</span>
+      </div>
+      <p>${m.desc}</p>
+      <div class="mi-meta">${m.district} · +${m.xp} XP</div>
+    `;
+    btn.addEventListener('click', () => {
+      audio.unlock();
+      missions.startMission(m.id, vehicles, hud, audio);
+      document.getElementById('mission-modal')?.classList.add('hidden');
+    });
+    listEl.appendChild(btn);
+  }
+}
 
 function findNearestNpc(maxDist = 4.2) {
   if (!player) return null;
@@ -494,9 +550,25 @@ function isNearArmory() {
   return Math.hypot(player.x - city.armoryPos.x, player.z - city.armoryPos.z) < city.armoryRadius;
 }
 
-function openArmoryModal() {
+function refreshArmoryUI() {
   const cashEl = document.getElementById('armory-cash-val');
-  if (cashEl) cashEl.textContent = `¥${player.cash.toLocaleString()}`;
+  if (cashEl && player) cashEl.textContent = `¥${player.cash.toLocaleString()}`;
+  if (!progression) return;
+  const up = progression.getUpgrades();
+  const fmt = (kind, label, lv) => {
+    const p = progression.getUpgradePrice(kind);
+    const lEl = document.getElementById(`lbl-${kind}`);
+    const pEl = document.getElementById(`price-${kind}`);
+    if (lEl) lEl.textContent = p === null ? `${label} (MAX Lv.${lv})` : `${label} (Lv.${lv} → ${lv + 1})`;
+    if (pEl) pEl.textContent = p === null ? 'MAX' : `¥${p.toLocaleString()}`;
+  };
+  fmt('kevlar', '피하 장갑 강화', up.kevlarLv);
+  fmt('firepower', '화력·장전 오버클럭', up.firepowerLv);
+  fmt('overdrive', '산데비스탄 코어', up.overdriveLv);
+}
+
+function openArmoryModal() {
+  refreshArmoryUI();
   document.getElementById('armory-modal')?.classList.remove('hidden');
 }
 
@@ -505,6 +577,13 @@ function handleInteractOrVehicle() {
   if (!player.vehicle && isNearArmory()) {
     openArmoryModal();
     return;
+  }
+  if (!player.vehicle) {
+    const trigger = missions.getNearbyMissionTrigger(player.x, player.z);
+    if (trigger) {
+      missions.startMission(trigger.id, vehicles, hud, audio);
+      return;
+    }
   }
   if (player.vehicle) {
     const v = player.vehicle;
@@ -557,36 +636,43 @@ function raycastAim(maxRange = 64, spreadAngle = 0) {
   let bestT = maxRange;
   let bestHit = null;
 
-  const testSphere = (cx, cy, cz, r, kind, idx, obj) => {
+  const testSphere = (cx, cy, cz, r, kind, idx, obj, isHeadshot = false) => {
     const ox = cx - aimOrigin.x, oy = cy - aimOrigin.y, oz = cz - aimOrigin.z;
     const proj = ox * aimDir.x + oy * aimDir.y + oz * aimDir.z;
     if (proj < 1.2 || proj > bestT) return;
     const perpSq = (ox * ox + oy * oy + oz * oz) - proj * proj;
     if (perpSq <= r * r) {
       bestT = proj;
-      bestHit = { kind, idx, obj, x: aimOrigin.x + aimDir.x * proj, y: aimOrigin.y + aimDir.y * proj, z: aimOrigin.z + aimDir.z * proj };
+      bestHit = { kind, idx, obj, isHeadshot, x: aimOrigin.x + aimDir.x * proj, y: aimOrigin.y + aimDir.y * proj, z: aimOrigin.z + aimDir.z * proj };
     }
   };
 
   const mobileAssist = isMobile ? 1.35 : 1.0;
-  // 1. Foot Police Officers (gentle sticky hitbox for snappy mobile TPS feel)
+  // 1. Foot Police Officers (Headshot first, then body)
   const cops = police.getFootCops();
   for (let i = 0; i < cops.length; i++) {
-    if (!cops[i].dead) testSphere(cops[i].x, 1.15, cops[i].z, 1.12 * mobileAssist, 'cop', i, cops[i]);
+    if (cops[i].dead) continue;
+    testSphere(cops[i].x, 1.62, cops[i].z, 0.34 * mobileAssist, 'cop', i, cops[i], true);
+    testSphere(cops[i].x, 1.15, cops[i].z, 1.08 * mobileAssist, 'cop', i, cops[i], false);
   }
-  // 2. Mission Rogue Enforcers
+  // 2. Mission Rogue Enforcers & Bosses (Headshot first, then body)
   const rogues = missions.getRogues();
   for (let i = 0; i < rogues.length; i++) {
-    if (!rogues[i].dead) testSphere(rogues[i].x, 1.25, rogues[i].z, 1.12 * mobileAssist, 'rogue', i, rogues[i]);
+    if (rogues[i].dead) continue;
+    const hy = rogues[i].isBoss ? 1.88 : 1.62;
+    testSphere(rogues[i].x, hy, rogues[i].z, (rogues[i].isBoss ? 0.42 : 0.34) * mobileAssist, 'rogue', i, rogues[i], true);
+    testSphere(rogues[i].x, 1.22, rogues[i].z, (rogues[i].isBoss ? 1.25 : 1.08) * mobileAssist, 'rogue', i, rogues[i], false);
   }
   // 3. Police Drones
   const drones = police.getDrones();
   for (let i = 0; i < drones.length; i++) {
-    testSphere(drones[i].x, drones[i].y, drones[i].z, 2.35 * mobileAssist, 'drone', i, drones[i]);
+    testSphere(drones[i].x, drones[i].y, drones[i].z, 2.35 * mobileAssist, 'drone', i, drones[i], false);
   }
   // 4. Civilians
   for (let i = 0; i < peds.length; i++) {
-    if (peds[i].knockedTimer <= 0) testSphere(peds[i].x, 1.15, peds[i].z, 0.9, 'ped', i, peds[i]);
+    if (peds[i].knockedTimer > 0) continue;
+    testSphere(peds[i].x, 1.62, peds[i].z, 0.32 * mobileAssist, 'ped', i, peds[i], true);
+    testSphere(peds[i].x, 1.12, peds[i].z, 0.88, 'ped', i, peds[i], false);
   }
   // 5. All Vehicles
   for (let i = 0; i < vehicles.length; i++) {
@@ -641,7 +727,7 @@ function handleMeleeAttack() {
   const fx = Math.sin(player.heading), fz = Math.cos(player.heading);
   const hitX = player.x + fx * 1.45;
   const hitZ = player.z + fz * 1.45;
-  const dmg = triggered.step === 2 ? 48 : 30;
+  const dmg = Math.round((triggered.step === 2 ? 48 : 30) * (player.damageMult || 1));
   let landed = false;
   let killed = false;
 
@@ -651,18 +737,29 @@ function handleMeleeAttack() {
     const c = cops[i];
     if (!c.dead && Math.hypot(c.x - hitX, c.z - hitZ) < 2.2) {
       landed = true;
+      hud.spawnWorldPopup(c.x, 2.0, c.z, `-${dmg}`, 'hit');
       if (police.hitFootCop(i, dmg, fx * 2.2, fz * 2.2, effects)) {
-        killed = true; police.addHeat(45); hud.showNotification('도보 공안 제압! +¥180');
+        killed = true; police.addHeat(45);
+        const aw = progression.award('격투 제압', 180, 45, { player, hud, audio });
+        progression.addOverdrive(14);
+        hud.spawnWorldPopup(c.x, 2.4, c.z, `+¥${aw.cashGain}`, 'kill');
       }
     }
   }
-  // Hit Mission Rogues
+  // Hit Mission Rogues / Street Events
   const rogues = missions.getRogues();
   for (let i = 0; i < rogues.length; i++) {
     const r = rogues[i];
     if (!r.dead && Math.hypot(r.x - hitX, r.z - hitZ) < 2.2) {
       landed = true;
-      if (missions.hitRogue(i, dmg, fx * 2.2, fz * 2.2, effects, player, hud)) killed = true;
+      hud.spawnWorldPopup(r.x, 2.0, r.z, `-${dmg}`, 'hit');
+      const res = missions.hitRogue(i, dmg, fx * 2.2, fz * 2.2, effects, player, hud, audio, vehicles);
+      if (res.killed) {
+        killed = true;
+        const aw = progression.award('격투 처치', r.isBoss ? 500 : 120, r.isBoss ? 140 : 40, { player, hud, audio });
+        progression.addOverdrive(r.isBoss ? 30 : 14);
+        hud.spawnWorldPopup(r.x, 2.45, r.z, `KO +¥${aw.cashGain}`, 'kill');
+      }
     }
   }
   // Hit Pedestrians
@@ -721,57 +818,81 @@ function handleFire() {
   player.recoil = Math.min(1.0, player.recoil + spec.recoilKick);
   camPitch = Math.max(-0.18, camPitch - spec.recoilKick * 0.012);
 
-  // Rotate player immediately to camera aim direction & compute exact barrel muzzle tip!
   player.heading = Math.atan2(-Math.sin(camYaw), -Math.cos(camYaw));
   player.getMuzzleWorldPos(muzzlePos);
 
   audio.playGunshot(spec.id);
-  effects.spawnMuzzleFlash(muzzlePos.x, muzzlePos.y, muzzlePos.z, spec.muzzleColor, spec.id === 'shotgun' ? 1.35 : 0.9);
+  effects.spawnMuzzleFlash(muzzlePos.x, muzzlePos.y, muzzlePos.z, spec.muzzleColor, spec.id === 'shotgun' || spec.id === 'railgun' ? 1.35 : 0.9);
   effects.addShake(spec.recoilKick * 0.16);
   panicNearbyPedestrians(peds, player.x, player.z, 32);
 
   let anyHit = false;
   let anyKill = false;
+  let anyHeadshot = false;
   const fx = Math.sin(player.heading), fz = Math.cos(player.heading);
+  const baseDmg = spec.damage * (player.damageMult || 1);
 
   for (let p = 0; p < spec.pellets; p++) {
-    const res = raycastAim(spec.range, spec.spread * (player.isAds ? 0.55 : 1.0));
+    const res = raycastAim(spec.range, spec.spread * (player.isAds ? 0.52 : 1.0));
     effects.spawnTracer(muzzlePos.x, muzzlePos.y, muzzlePos.z, res.endX, res.endY, res.endZ, spec.tracerColor);
 
     const h = res.hit;
     if (!h) continue;
+    const isCrit = !!h.isHeadshot;
+    const dmg = Math.round(baseDmg * (isCrit ? 2.2 : 1.0));
 
     if (h.kind === 'cop') {
       anyHit = true;
-      if (police.hitFootCop(h.idx, spec.damage, fx, fz, effects)) {
-        anyKill = true; police.addHeat(42); hud.showNotification('공안 제압! 현금/탄약 드랍');
+      if (isCrit) anyHeadshot = true;
+      hud.spawnWorldPopup(h.x, h.y + 0.35, h.z, isCrit ? `CRIT -${dmg}` : `-${dmg}`, isCrit ? 'crit' : 'hit');
+      if (police.hitFootCop(h.idx, dmg, fx, fz, effects)) {
+        anyKill = true; police.addHeat(42);
+        const aw = progression.award(isCrit ? '헤드샷!' : '공안 제압', isCrit ? 220 : 140, isCrit ? 60 : 38, { player, hud, audio });
+        progression.addOverdrive(isCrit ? 20 : 12);
+        hud.spawnWorldPopup(h.x, h.y + 0.72, h.z, `+¥${aw.cashGain}`, 'kill');
       } else {
         police.addHeat(14);
       }
     } else if (h.kind === 'rogue') {
       anyHit = true;
-      if (missions.hitRogue(h.idx, spec.damage, fx, fz, effects, player, hud)) anyKill = true;
+      if (isCrit) anyHeadshot = true;
+      hud.spawnWorldPopup(h.x, h.y + 0.35, h.z, isCrit ? `CRIT -${dmg}` : `-${dmg}`, isCrit ? 'crit' : 'hit');
+      const rRes = missions.hitRogue(h.idx, dmg, fx, fz, effects, player, hud, audio, vehicles);
+      if (rRes.killed) {
+        anyKill = true;
+        const isBoss = !!rRes.rogue?.isBoss;
+        const aw = progression.award(isBoss ? '보스 처치!' : isCrit ? '헤드샷!' : '갱단 제압', isBoss ? 600 : isCrit ? 180 : 110, isBoss ? 180 : isCrit ? 52 : 34, { player, hud, audio });
+        progression.addOverdrive(isBoss ? 36 : isCrit ? 18 : 11);
+        hud.spawnWorldPopup(h.x, h.y + 0.78, h.z, `${isBoss ? 'BOSS ' : ''}+¥${aw.cashGain}`, 'kill');
+      }
     } else if (h.kind === 'drone') {
       anyHit = true;
-      if (police.hitDrone(h.idx, spec.damage, effects)) {
-        anyKill = true; audio.playExplosion(); player.cash += 500; police.addHeat(55); hud.showNotification('경찰 드론 격추! +¥500');
+      hud.spawnWorldPopup(h.x, h.y + 0.4, h.z, `-${dmg}`, 'hit');
+      if (police.hitDrone(h.idx, dmg, effects)) {
+        anyKill = true; audio.playExplosion(); police.addHeat(55);
+        const aw = progression.award('드론 격추', 500, 90, { player, hud, audio });
+        progression.addOverdrive(18);
+        hud.spawnWorldPopup(h.x, h.y + 0.9, h.z, `+¥${aw.cashGain}`, 'kill');
       }
     } else if (h.kind === 'ped') {
       anyHit = true;
-      if (damagePedestrian(h.obj, spec.damage, fx, fz, effects)) {
+      if (isCrit) anyHeadshot = true;
+      if (damagePedestrian(h.obj, dmg, fx, fz, effects)) {
         anyKill = true; police.addHeat(38);
       } else {
         police.addHeat(16);
       }
     } else if (h.kind === 'vehicle') {
       anyHit = true;
-      h.obj.hp -= spec.damage * 0.9;
+      const vDmg = Math.round(dmg * (spec.id === 'railgun' ? 1.35 : 0.9));
+      h.obj.hp -= vDmg;
       effects.spawnHitImpact(h.x, h.y, h.z, false);
+      hud.spawnWorldPopup(h.x, h.y + 0.5, h.z, `-${vDmg}`, 'hit');
       police.addHeat(h.obj.spec.isPolice ? 26 : 12);
     } else if (h.kind === 'prop') {
       anyHit = true;
       const d = h.obj;
-      d.hp -= spec.damage;
+      d.hp -= dmg;
       effects.spawnSparks(h.x, h.y, h.z, 8);
       if (d.hp <= 0) {
         d.knocked = true; d.respawnTimer = 18;
@@ -780,14 +901,7 @@ function handleFire() {
           effects.spawnExplosion(d.x, 0.8, d.z);
           audio.playExplosion();
           police.addHeat(24);
-          // Splash damage to nearby cops/peds/vehicles!
-          for (let ci = 0; ci < police.getFootCops().length; ci++) {
-            const c = police.getFootCops()[ci];
-            if (!c.dead && Math.hypot(c.x - d.x, c.z - d.z) < 7.5) police.hitFootCop(ci, 95, c.x - d.x, c.z - d.z, effects);
-          }
-          for (const v of vehicles) {
-            if (!v.destroyed && Math.hypot(v.x - d.x, v.z - d.z) < 8.0) v.hp -= 90;
-          }
+          applyExplosionDamage(d.x, d.z, 8.0, 95);
           anyKill = true;
         } else {
           d.vx = fx * 12; d.vy = 5; d.vz = fz * 12; d.rotVel = 12;
@@ -799,9 +913,10 @@ function handleFire() {
   }
 
   if (anyHit) {
-    hud.flashHitmarker(anyKill);
-    audio.playHitmarker(anyKill);
-    if (anyKill) hitstopTimer = 0.035;
+    hud.flashHitmarker(anyKill || anyHeadshot);
+    if (anyHeadshot) audio.playHeadshot();
+    else audio.playHitmarker(anyKill);
+    if (anyKill) hitstopTimer = 0.036;
   }
   if (player.ammoInMag[spec.id] === 0 && (player.ammoReserve[spec.id] || 0) > 0) {
     player.startReload();
@@ -809,12 +924,82 @@ function handleFire() {
   }
 }
 
+function applyExplosionDamage(ex, ez, radius, dmg) {
+  const cops = police.getFootCops();
+  for (let ci = 0; ci < cops.length; ci++) {
+    const c = cops[ci];
+    if (!c.dead && Math.hypot(c.x - ex, c.z - ez) < radius) {
+      if (police.hitFootCop(ci, dmg, c.x - ex, c.z - ez, effects)) {
+        progression.award('폭발 제압', 180, 48, { player, hud, audio });
+        progression.addOverdrive(14);
+      }
+    }
+  }
+  const rogues = missions.getRogues();
+  for (let ri = 0; ri < rogues.length; ri++) {
+    const r = rogues[ri];
+    if (!r.dead && Math.hypot(r.x - ex, r.z - ez) < radius) {
+      const res = missions.hitRogue(ri, dmg, r.x - ex, r.z - ez, effects, player, hud, audio, vehicles);
+      if (res.killed) {
+        progression.award('폭발 처치', r.isBoss ? 600 : 150, r.isBoss ? 180 : 45, { player, hud, audio });
+        progression.addOverdrive(18);
+      }
+    }
+  }
+  const drones = police.getDrones();
+  for (let di = 0; di < drones.length; di++) {
+    const dr = drones[di];
+    if (Math.hypot(dr.x - ex, dr.z - ez) < radius + 2.5) {
+      if (police.hitDrone(di, dmg, effects)) progression.award('드론 격추', 500, 90, { player, hud, audio });
+    }
+  }
+  for (const v of vehicles) {
+    if (!v.destroyed && Math.hypot(v.x - ex, v.z - ez) < radius + 1.2) {
+      v.hp -= dmg * 1.15;
+    }
+  }
+}
+
+function handleThrowGrenade() {
+  if (gameState !== 'playing') return;
+  if ((player.grenades || 0) <= 0) {
+    hud.showNotification('EMP 수류탄이 없습니다! 무기 상점(賽博軍火)에서 구매하세요');
+    return;
+  }
+  player.grenades--;
+  progression.save(player);
+  const ox = player.vehicle ? player.vehicle.x : player.x;
+  const oy = player.vehicle ? player.vehicle.y + 1.6 : player.y + 1.5;
+  const oz = player.vehicle ? player.vehicle.z : player.z;
+  let dirX = -Math.sin(camYaw), dirZ = -Math.cos(camYaw);
+  if (player.vehicle) { dirX = Math.sin(player.vehicle.heading); dirZ = Math.cos(player.vehicle.heading); }
+  effects.throwGrenade(ox + dirX * 0.8, oy, oz + dirZ * 0.8, dirX * 19.5, 7.8, dirZ * 19.5);
+  audio.playMelee(false);
+  hud.showNotification(`EMP 파쇄 수류탄 투척! (남은 수량 ${player.grenades})`);
+}
+
 function handleDriveByFire() {
   if (gameState !== 'playing' || !player.vehicle || player.shootCooldown > 0) return;
-  player.shootCooldown = 0.16;
+  player.shootCooldown = 0.14;
   const v = player.vehicle;
   const ox = v.x, oy = v.y + 1.15, oz = v.z;
-  let best = null, bestD = 42, kind = 'none', idx = -1;
+  let best = null, bestD = 50, kind = 'none', idx = -1;
+
+  // Priority: Mission Rogues -> Hostile Mission Vehicles -> Police Drones -> Foot Cops -> Police Cars
+  const rogues = missions.getRogues();
+  for (let i = 0; i < rogues.length; i++) {
+    const r = rogues[i];
+    if (r.dead) continue;
+    const d = Math.hypot(r.x - ox, r.z - oz);
+    if (d < bestD) { bestD = d; best = { x: r.x, y: 1.25, z: r.z }; kind = 'rogue'; idx = i; }
+  }
+  const hostiles = missions.getHostileVehicles();
+  for (let i = 0; i < hostiles.length; i++) {
+    const hv = hostiles[i];
+    if (!hv || hv.destroyed || hv === v) continue;
+    const d = Math.hypot(hv.x - ox, hv.z - oz);
+    if (d < bestD) { bestD = d; best = { x: hv.x, y: 1.1, z: hv.z }; kind = 'hveh'; idx = i; }
+  }
   for (let i = 0; i < police.getDrones().length; i++) {
     const dr = police.getDrones()[i];
     const d = Math.hypot(dr.x - ox, dr.z - oz);
@@ -832,20 +1017,28 @@ function handleDriveByFire() {
     const d = Math.hypot(ov.x - ox, ov.z - oz);
     if (d < bestD) { bestD = d; best = { x: ov.x, y: 1.0, z: ov.z }; kind = 'vehicle'; idx = i; }
   }
+
   audio.playGunshot('smg');
   effects.spawnMuzzleFlash(ox, oy, oz, 0xffc857, 0.8);
+  const dmg = Math.round(24 * (player.damageMult || 1));
   if (best) {
     effects.spawnTracer(ox, oy, oz, best.x, best.y, best.z, 0xffd166);
     hud.flashHitmarker(false);
     audio.playHitmarker(false);
-    if (kind === 'drone') {
-      if (police.hitDrone(idx, 22, effects)) { audio.playExplosion(); player.cash += 500; hud.showNotification('드론 격추! +¥500'); }
+    if (kind === 'rogue') {
+      const res = missions.hitRogue(idx, dmg, best.x - ox, best.z - oz, effects, player, hud, audio, vehicles);
+      if (res.killed) progression.award('드라이브바이', 150, 42, { player, hud, audio });
+    } else if (kind === 'hveh') {
+      hostiles[idx].hp -= dmg * 1.1;
+      effects.spawnSparks(best.x, best.y, best.z, 6);
+    } else if (kind === 'drone') {
+      if (police.hitDrone(idx, dmg, effects)) { audio.playExplosion(); progression.award('드론 격추', 500, 90, { player, hud, audio }); }
     } else if (kind === 'cop') {
-      police.hitFootCop(idx, 24, best.x - ox, best.z - oz, effects);
+      police.hitFootCop(idx, dmg, best.x - ox, best.z - oz, effects);
     } else if (kind === 'vehicle') {
-      vehicles[idx].hp -= 20; effects.spawnSparks(best.x, best.y, best.z, 6);
+      vehicles[idx].hp -= dmg * 0.9; effects.spawnSparks(best.x, best.y, best.z, 6);
     }
-    police.addHeat(14);
+    police.addHeat(12);
   } else {
     effects.spawnTracer(ox, oy, oz, ox + Math.sin(v.heading) * 32, oy, oz + Math.cos(v.heading) * 32, 0xffd166);
   }
@@ -854,6 +1047,9 @@ function handleDriveByFire() {
 function triggerEndState(kind) {
   if (gameState !== 'playing') return;
   gameState = kind;
+  if (missions?.isActive?.()) {
+    missions.failMission(kind === 'busted' ? '체포됨' : '사망', vehicles, hud, audio);
+  }
   const ov = document.getElementById('end-overlay');
   const title = document.getElementById('end-title');
   const sub = document.getElementById('end-sub');
@@ -861,7 +1057,10 @@ function triggerEndState(kind) {
   title.classList.toggle('busted', kind === 'busted');
   sub.textContent = kind === 'busted' ? '공안 체포 · 벌금 ¥500' : '사망 · 긴급 복원';
   ov.classList.remove('hidden');
-  if (kind === 'busted') player.cash = Math.max(0, player.cash - 500);
+  if (kind === 'busted') {
+    player.cash = Math.max(0, player.cash - 500);
+    progression?.save?.(player);
+  }
 }
 
 function respawnAtPlaza() {
@@ -895,38 +1094,42 @@ btnStart?.addEventListener('click', () => {
   document.getElementById('hud').classList.remove('hidden');
   controls.setModeUI(false);
   gameState = 'playing';
-  hud.showNotification('네온 권총/SMG 장착 완료 · 🎯 미션 또는 차량 탈취를 시작하세요!');
+  hud.showFixerComms('첸 브로커: 신충칭에 온 걸 환영해. 🎯 의뢰 보드나 거리의 네온 비컨으로 작업을 시작해!');
 });
 
 document.getElementById('btn-settings')?.addEventListener('click', () => document.getElementById('settings-modal').classList.remove('hidden'));
 document.getElementById('btn-close-settings')?.addEventListener('click', () => document.getElementById('settings-modal').classList.add('hidden'));
-document.getElementById('btn-missions')?.addEventListener('click', () => document.getElementById('mission-modal').classList.remove('hidden'));
+document.getElementById('btn-missions')?.addEventListener('click', () => {
+  refreshMissionModal();
+  document.getElementById('mission-modal').classList.remove('hidden');
+});
 document.getElementById('btn-close-missions')?.addEventListener('click', () => document.getElementById('mission-modal').classList.add('hidden'));
 document.getElementById('btn-close-armory')?.addEventListener('click', () => document.getElementById('armory-modal').classList.add('hidden'));
 document.getElementById('btn-respawn')?.addEventListener('click', respawnAtPlaza);
 
-document.querySelectorAll('[data-mission]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    audio.unlock();
-    missions.startMission(btn.dataset.mission, vehicles, hud);
-    document.getElementById('mission-modal').classList.add('hidden');
-  });
-});
 document.getElementById('btn-cancel-mission')?.addEventListener('click', () => {
-  missions.cancelMission();
-  hud.showNotification('미션을 취소했습니다');
+  missions.cancelMission(vehicles, hud);
   document.getElementById('mission-modal').classList.add('hidden');
 });
 
-// Cyber Armory Shop Purchases
+// Cyber Armory & Cyberware Shop Purchases
 document.querySelectorAll('[data-buy]').forEach((btn) => {
   btn.addEventListener('click', () => {
     audio.unlock();
     const item = btn.dataset.buy;
-    const prices = { shotgun: 1000, ammo: 250, armor: 400, medkit: 300 };
+    if (item === 'kevlar' || item === 'firepower' || item === 'overdrive') {
+      progression.upgradeItem(item, player, audio, hud);
+      refreshArmoryUI();
+      return;
+    }
+    const prices = { shotgun: 1000, railgun: 2800, grenade: 350, ammo: 250, armor: 400, medkit: 300 };
     const cost = prices[item] || 0;
-    if (item === 'shotgun' && player.ownedWeapons.has('shotgun')) {
-      hud.showNotification('이미 전술 샷건을 보유 중입니다!');
+    if ((item === 'shotgun' || item === 'railgun') && player.ownedWeapons.has(item)) {
+      hud.showNotification(`이미 ${item === 'railgun' ? '양자 레일 카빈' : '전술 샷건'}을 보유 중입니다!`);
+      return;
+    }
+    if (item === 'grenade' && player.grenades >= player.maxGrenades) {
+      hud.showNotification(`수류탄을 이미 최대치(${player.maxGrenades}발) 보유 중입니다!`);
       return;
     }
     if (player.cash < cost) {
@@ -941,10 +1144,20 @@ document.querySelectorAll('[data-buy]').forEach((btn) => {
       player.ammoReserve.shotgun = 36;
       player.switchWeapon('shotgun');
       hud.showNotification('전술 샷건 구매 완료 & 장착!');
+    } else if (item === 'railgun') {
+      player.ownedWeapons.add('railgun');
+      player.ammoInMag.railgun = 8;
+      player.ammoReserve.railgun = 32;
+      player.switchWeapon('railgun');
+      hud.showNotification('양자 레일 카빈 구매 완료 & 장착!');
+    } else if (item === 'grenade') {
+      player.grenades = Math.min(player.maxGrenades, player.grenades + 2);
+      hud.showNotification(`EMP 파쇄 수류탄 +2발 (총 ${player.grenades}발)`);
     } else if (item === 'ammo') {
       player.ammoReserve.pistol = 120;
       player.ammoReserve.smg = 240;
       player.ammoReserve.shotgun = 42;
+      player.ammoReserve.railgun = 40;
       hud.showNotification('전 무기 탄약 풀충전 완료!');
     } else if (item === 'armor') {
       player.armor = player.maxArmor;
@@ -953,8 +1166,8 @@ document.querySelectorAll('[data-buy]').forEach((btn) => {
       player.hp = player.maxHp;
       hud.showNotification('체력 100% 회복!');
     }
-    const cashEl = document.getElementById('armory-cash-val');
-    if (cashEl) cashEl.textContent = `¥${player.cash.toLocaleString()}`;
+    progression.save(player);
+    refreshArmoryUI();
   });
 });
 
@@ -998,6 +1211,13 @@ document.getElementById('btn-spawn-car')?.addEventListener('click', () => {
 });
 document.getElementById('btn-reset-pos')?.addEventListener('click', () => {
   respawnAtPlaza();
+  document.getElementById('settings-modal').classList.add('hidden');
+});
+document.getElementById('btn-reset-save')?.addEventListener('click', () => {
+  progression.resetSave(player);
+  missions.cancelMission(vehicles, hud);
+  refreshMissionModal();
+  hud.showNotification('저장 진행도가 초기화되었습니다');
   document.getElementById('settings-modal').classList.add('hidden');
 });
 
@@ -1075,6 +1295,10 @@ function animate(now) {
   let boostAmt = 0;
 
   if (gameState === 'playing') {
+    const od = progression.update(dt, !!player.vehicle);
+    const worldDt = dt * od.worldScale;
+    const playerDt = dt * od.playerScale;
+
     if (hitstopTimer > 0) {
       hitstopTimer = Math.max(0, hitstopTimer - dt);
       skyDome.update(time, camera.position);
@@ -1083,24 +1307,58 @@ function animate(now) {
     }
 
     if (garageCooldown > 0) garageCooldown -= dt;
+    if (nearMissCooldown > 0) nearMissCooldown -= dt;
 
     if (player.vehicle) {
       effects.updateAimLaser(false);
       const v = player.vehicle;
       const vInput = controls.getVehicleInput();
       boostAmt = vInput.boost && v.nitro > 4 && vInput.throttle > 0.1 ? 1.0 : 0.0;
-      updateVehiclePhysics(v, vInput, dt, city, effects, true);
+      updateVehiclePhysics(v, vInput, playerDt, city, effects, true);
+
+      // Stunt jump bonus
       if (v.y > 1.75) {
-        v._stuntAir = (v._stuntAir || 0) + dt;
+        v._stuntAir = (v._stuntAir || 0) + playerDt;
       } else if (v._stuntAir > 0.35 && v.y < 0.35) {
         const bonus = Math.min(800, 200 + Math.round(v._stuntAir * 250));
-        player.cash += bonus;
+        progression.award('스턴트 점프', bonus, 75, { player, hud, audio });
+        progression.addOverdrive(20);
         audio.playPickup();
-        hud.showNotification(`스턴트 점프 성공! +¥${bonus}`);
+        hud.spawnWorldPopup(v.x, v.y + 2.2, v.z, `STUNT +¥${bonus}`, 'bonus');
         v._stuntAir = 0;
       } else if (v.y < 0.25) {
         v._stuntAir = 0;
       }
+
+      // Continuous Drift Combo bonus
+      if (vInput.drift && Math.abs(v.speed) > 12) {
+        driftAccum += dt;
+        if (driftAccum >= 1.3) {
+          driftAccum = 0;
+          const aw = progression.award('드리프트', 60, 18, { player, hud, audio });
+          progression.addOverdrive(10);
+          hud.spawnWorldPopup(v.x, v.y + 2.0, v.z, `드리프트! +¥${aw.cashGain}`, 'bonus');
+        }
+      } else {
+        driftAccum = Math.max(0, driftAccum - dt * 0.8);
+      }
+
+      // Traffic Near-Miss high-speed bonus
+      if (nearMissCooldown <= 0 && Math.abs(v.speed) > 20) {
+        for (const ov of vehicles) {
+          if (ov === v || ov.destroyed) continue;
+          const d = Math.hypot(ov.x - v.x, ov.z - v.z);
+          if (d < 3.9 && d > v.radius + ov.radius - 0.1) {
+            nearMissCooldown = 1.25;
+            v.nitro = Math.min(100, v.nitro + 8);
+            progression.addOverdrive(8);
+            const aw = progression.award('아슬아슬!', 45, 14, { player, hud, audio });
+            hud.spawnWorldPopup(v.x, v.y + 2.1, v.z, `아슬아슬! +¥${aw.cashGain}`, 'bonus');
+            break;
+          }
+        }
+      }
+
       if (vInput.firing) handleDriveByFire();
       player.x = v.x; player.y = v.y; player.z = v.z; player.heading = v.heading;
 
@@ -1129,7 +1387,7 @@ function animate(now) {
       currentAimHit = aimRes.hit;
       aimWorldPoint.set(aimRes.endX, aimRes.endY, aimRes.endZ);
 
-      updatePlayerOnFoot(player, fInput.moveX, fInput.moveZ, fInput.sprint, jumpRequested, dt, camYaw, camPitch, aimWorldPoint, city, physics);
+      updatePlayerOnFoot(player, fInput.moveX, fInput.moveZ, fInput.sprint, jumpRequested, playerDt, camYaw, camPitch, aimWorldPoint, city, physics);
       jumpRequested = false;
 
       // Clean shipped-game aiming (no unnatural floating laser stick!)
@@ -1139,9 +1397,9 @@ function animate(now) {
     }
 
     for (const v of vehicles) {
-      if (v === player.vehicle || v.driverType === 'police' || v.destroyed) continue;
+      if (v === player.vehicle || v.driverType === 'police' || v.driverType === 'mission' || v.destroyed) continue;
       if (v.driverType === 'civilian') {
-        if (Math.hypot(v.x - player.x, v.z - player.z) > 138) {
+        if (!v.isMissionProtected && Math.hypot(v.x - player.x, v.z - player.z) > 138) {
           const rp = city.getRandomRoadPointAround(player.x, player.z, 64, 118);
           const laneOff = 3.2;
           const nx = rp.x + (rp.dirZ !== 0 ? (rp.dirZ > 0 ? laneOff : -laneOff) : 0);
@@ -1156,13 +1414,13 @@ function animate(now) {
             v.phys.body.setLinvel({ x: v.vx, y: 0, z: v.vz }, true);
           }
         }
-        updateVehiclePhysics(v, computeTrafficInput(v, dt, city, { x: player.x, z: player.z }, vehicles), dt, city, effects, false);
+        updateVehiclePhysics(v, computeTrafficInput(v, worldDt, city, { x: player.x, z: player.z }, vehicles), worldDt, city, effects, false);
       } else {
-        updateVehiclePhysics(v, { throttle: 0, brake: 0.2, steer: 0 }, dt, city, effects, false);
+        updateVehiclePhysics(v, { throttle: 0, brake: 0.2, steer: 0 }, worldDt, city, effects, false);
       }
     }
 
-    if (physics) physics.step(dt);
+    if (physics) physics.step(worldDt);
 
     resolveVehicleCollisions(vehicles, effects, (a, b, severity) => {
       if (a === player.vehicle || b === player.vehicle) {
@@ -1181,7 +1439,11 @@ function animate(now) {
         v.repaint(0x161616);
         effects.spawnExplosion(v.x, v.y + 0.8, v.z);
         audio.playExplosion();
-        if (v.spec.isPolice) { police.addHeat(85); player.cash += 350; hud.showNotification('공안 차량 파괴! +¥350'); }
+        if (v.spec.isPolice) {
+          police.addHeat(85);
+          progression.award('공안차 파괴', 350, 75, { player, hud, audio });
+          hud.showNotification('공안 차량 파괴! +¥350');
+        }
         if (v === player.vehicle) { player.hp = 0; triggerEndState('wasted'); }
       }
     }
@@ -1193,29 +1455,52 @@ function animate(now) {
     };
 
     updatePedestrians(
-      peds, dt, time, player, vehicles, city, scene, police, effects, audio,
+      peds, worldDt, time, player, vehicles, city, scene, police, effects, audio,
       (_ped, veh) => {
         if (veh.driverType === 'player') { police.addHeat(38); player.cash += 40; effects.addShake(0.18); }
       },
       onPlayerShot
     );
 
-    police.update(dt, time, player, vehicles, effects, audio, () => triggerEndState('busted'), onPlayerShot);
-    missions.update(dt, time, player, police, effects, audio, hud, onPlayerShot);
+    police.update(worldDt, time, player, vehicles, effects, audio, () => triggerEndState('busted'), onPlayerShot);
+    missions.update(worldDt, time, player, vehicles, police, effects, audio, hud, onPlayerShot);
 
-    // Collect magnetic cash / ammo / medkit pickups
+    // Pooled EMP-Frag Grenades
+    effects.updateGrenades(
+      worldDt,
+      (gx, _gy, gz) => {
+        for (const r of missions.getRogues()) if (!r.dead && Math.hypot(r.x - gx, r.z - gz) < 1.9) return true;
+        for (const c of police.getFootCops()) if (!c.dead && Math.hypot(c.x - gx, c.z - gz) < 1.9) return true;
+        for (const hv of missions.getHostileVehicles()) if (!hv.destroyed && Math.hypot(hv.x - gx, hv.z - gz) < 3.0) return true;
+        return false;
+      },
+      (gx, _gy, gz) => {
+        audio.playExplosion();
+        police.addHeat(28);
+        applyExplosionDamage(gx, gz, 9.5, 135);
+      }
+    );
+
+    // Collect magnetic cash / ammo / medkit / grenade pickups
     effects.updatePickups(dt, time, player.x, player.y, player.z, (pk) => {
       audio.playPickup();
       if (pk.kind === 'cash') {
         player.cash += pk.value;
-        hud.showNotification(`현금 획득 +¥${pk.value}`);
+        hud.spawnWorldPopup(pk.x, pk.y + 0.8, pk.z, `+¥${pk.value}`, 'bonus');
+        progression.save(player);
       } else if (pk.kind === 'ammo') {
         player.ammoReserve.pistol += 18;
         player.ammoReserve.smg += 32;
         if (player.ownedWeapons.has('shotgun')) player.ammoReserve.shotgun += 6;
+        if (player.ownedWeapons.has('railgun')) player.ammoReserve.railgun += 6;
         hud.showNotification('탄약 보급 획득!');
+      } else if (pk.kind === 'grenade') {
+        player.grenades = Math.min(player.maxGrenades, player.grenades + 1);
+        hud.showNotification(`EMP 수류탄 +1 (총 ${player.grenades}발)`);
+        progression.save(player);
       } else if (pk.kind === 'medkit') {
-        player.hp = Math.min(player.maxHp, player.hp + 40);
+        player.hp = Math.min(player.maxHp, player.hp + 45);
+        hud.showNotification('체력 회복 +45');
       }
     });
 
@@ -1264,7 +1549,6 @@ function animate(now) {
       camera.position.y += sy;
       camera.lookAt(tmpTarget);
     } else {
-      // Smoothly transition between normal 3rd-person walk camera and tight Right-Shoulder TPS Aim Camera!
       const dist = THREE.MathUtils.lerp(5.2, player.isAds ? 2.65 : 3.35, shoulderBlend);
       const rightOff = THREE.MathUtils.lerp(0.28, 0.78, shoulderBlend);
       const camRightX = Math.cos(camYaw);
@@ -1301,19 +1585,30 @@ function animate(now) {
 
     const aimLocked = !player.vehicle && currentAimHit && ['cop', 'rogue', 'drone', 'ped', 'vehicle', 'prop'].includes(currentAimHit.kind);
     const nearbyNpc = !player.vehicle ? findNearestNpc(4.2) : null;
+    const nearMissionTrigger = !player.vehicle ? missions.getNearbyMissionTrigger(player.x, player.z) : null;
     hud.update(
       dt, time, player, vehicles, police,
       !player.vehicle ? findNearestVehicle(5.8) : null,
       isNearArmory(),
       nearbyNpc,
+      nearMissionTrigger,
       getDistrictName(player.x, player.z),
       fps,
       aimLocked,
-      missions.getActiveObjective(),
+      missions.getActiveObjective(player.x, player.z),
+      missions.getBossInfo(),
+      missions.getStreetMarkers(),
+      missions.getStreetEventObjective(),
       missions.getRogues(),
       camera,
-      peds
+      peds,
+      progression
     );
+
+    skyDome.update(time, camera.position);
+    effects.update(worldDt, camera.position, city.steamVents);
+    renderFrame(time, boostAmt);
+    return;
   }
 
   skyDome.update(time, camera.position);

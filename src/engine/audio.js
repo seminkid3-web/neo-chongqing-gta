@@ -24,8 +24,18 @@ export function createAudioEngine() {
   let radioTimer = null;
   let radioStep = 0;
 
+  const RADIO_STATIONS = [
+    '신충칭 신스웨이브 FM',
+    '구룡 다크 트랩 FM',
+    '양자 인더스트리얼 FM',
+    '라디오 OFF',
+  ];
+  let stationIdx = 0;
+
   const PENTATONIC = [293.66, 349.23, 392.0, 440.0, 523.25, 587.33, 698.46, 523.25];
   const BASS_SEQ = [73.42, 73.42, 87.31, 73.42, 98.0, 87.31, 65.41, 73.42];
+  const TRAP_BASS = [55.0, 55.0, 0, 65.41, 55.0, 49.0, 0, 58.27];
+  const ACID_SEQ = [110, 110, 164.81, 110, 130.81, 110, 146.83, 196.0];
 
   function createNoiseBuffer(audioCtx) {
     const len = audioCtx.sampleRate * 2;
@@ -100,39 +110,91 @@ export function createAudioEngine() {
 
   function startRadioLoop() {
     if (radioTimer) clearInterval(radioTimer);
+    const intervalMs = stationIdx === 2 ? 210 : stationIdx === 1 ? 240 : 260;
     radioTimer = setInterval(() => {
-      if (!ctx || !radioOn || muted || ctx.state !== 'running') return;
+      if (!ctx || !radioOn || stationIdx === 3 || muted || ctx.state !== 'running') return;
       const now = ctx.currentTime;
-      const bassOsc = ctx.createOscillator();
-      const bassGain = ctx.createGain();
-      const bassF = ctx.createBiquadFilter();
-      bassOsc.type = 'sawtooth';
-      bassOsc.frequency.value = BASS_SEQ[radioStep % BASS_SEQ.length];
-      bassF.type = 'lowpass';
-      bassF.frequency.setValueAtTime(520, now);
-      bassF.frequency.exponentialRampToValueAtTime(140, now + 0.22);
-      bassGain.gain.setValueAtTime(0.09, now);
-      bassGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-      bassOsc.connect(bassF);
-      bassF.connect(bassGain);
-      bassGain.connect(masterGain);
-      bassOsc.start(now);
-      bassOsc.stop(now + 0.25);
+      const step = radioStep % 8;
 
-      if (radioStep % 2 === 0 || Math.random() < 0.45) {
-        const leadOsc = ctx.createOscillator();
-        const leadGain = ctx.createGain();
-        leadOsc.type = 'triangle';
-        leadOsc.frequency.value = PENTATONIC[(radioStep * 3) % PENTATONIC.length];
-        leadGain.gain.setValueAtTime(0.045, now);
-        leadGain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
-        leadOsc.connect(leadGain);
-        leadGain.connect(masterGain);
-        leadOsc.start(now);
-        leadOsc.stop(now + 0.36);
+      if (stationIdx === 0) {
+        // Station 0: Neo-Chongqing Pentatonic Synthwave
+        const bassOsc = ctx.createOscillator();
+        const bassGain = ctx.createGain();
+        const bassF = ctx.createBiquadFilter();
+        bassOsc.type = 'sawtooth';
+        bassOsc.frequency.value = BASS_SEQ[step];
+        bassF.type = 'lowpass';
+        bassF.frequency.setValueAtTime(520, now);
+        bassF.frequency.exponentialRampToValueAtTime(140, now + 0.22);
+        bassGain.gain.setValueAtTime(0.085, now);
+        bassGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+        bassOsc.connect(bassF); bassF.connect(bassGain); bassGain.connect(masterGain);
+        bassOsc.start(now); bassOsc.stop(now + 0.25);
+
+        if (radioStep % 2 === 0 || Math.random() < 0.45) {
+          const leadOsc = ctx.createOscillator();
+          const leadGain = ctx.createGain();
+          leadOsc.type = 'triangle';
+          leadOsc.frequency.value = PENTATONIC[(radioStep * 3) % PENTATONIC.length];
+          leadGain.gain.setValueAtTime(0.042, now);
+          leadGain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+          leadOsc.connect(leadGain); leadGain.connect(masterGain);
+          leadOsc.start(now); leadOsc.stop(now + 0.36);
+        }
+      } else if (stationIdx === 1) {
+        // Station 1: Kowloon Dark Trap (808 sub glide + crisp hi-hat ticks)
+        const f = TRAP_BASS[step];
+        if (f > 0) {
+          const sub = ctx.createOscillator();
+          const sg = ctx.createGain();
+          sub.type = 'sine';
+          sub.frequency.setValueAtTime(f * 1.35, now);
+          sub.frequency.exponentialRampToValueAtTime(f, now + 0.08);
+          sg.gain.setValueAtTime(0.14, now);
+          sg.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+          sub.connect(sg); sg.connect(masterGain);
+          sub.start(now); sub.stop(now + 0.36);
+        }
+        if (sharedNoiseBuf && (step % 2 === 1 || Math.random() < 0.35)) {
+          const hh = ctx.createBufferSource();
+          hh.buffer = sharedNoiseBuf;
+          const hf = ctx.createBiquadFilter();
+          hf.type = 'highpass'; hf.frequency.value = 6800;
+          const hg = ctx.createGain();
+          hg.gain.setValueAtTime(0.032, now);
+          hg.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+          hh.connect(hf); hf.connect(hg); hg.connect(masterGain);
+          hh.start(now, Math.random(), 0.05);
+        }
+      } else if (stationIdx === 2) {
+        // Station 2: Quantum Industrial (4-on-the-floor kick + acid square line)
+        if (step % 2 === 0) {
+          const kick = ctx.createOscillator();
+          const kg = ctx.createGain();
+          kick.type = 'sine';
+          kick.frequency.setValueAtTime(140, now);
+          kick.frequency.exponentialRampToValueAtTime(42, now + 0.11);
+          kg.gain.setValueAtTime(0.14, now);
+          kg.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+          kick.connect(kg); kg.connect(masterGain);
+          kick.start(now); kick.stop(now + 0.15);
+        }
+        const acid = ctx.createOscillator();
+        const af = ctx.createBiquadFilter();
+        const ag = ctx.createGain();
+        acid.type = 'square';
+        acid.frequency.value = ACID_SEQ[step];
+        af.type = 'lowpass';
+        af.Q.value = 6;
+        af.frequency.setValueAtTime(step % 3 === 0 ? 1200 : 620, now);
+        af.frequency.exponentialRampToValueAtTime(180, now + 0.17);
+        ag.gain.setValueAtTime(0.042, now);
+        ag.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+        acid.connect(af); af.connect(ag); ag.connect(masterGain);
+        acid.start(now); acid.stop(now + 0.2);
       }
       radioStep++;
-    }, 260);
+    }, intervalMs);
   }
 
   function playCrash(intensity = 1) {
@@ -168,6 +230,31 @@ export function createAudioEngine() {
   function playGunshot(weaponId = 'pistol') {
     if (!ctx || muted || !sharedNoiseBuf) return;
     const now = ctx.currentTime;
+    if (weaponId === 'railgun') {
+      // Sci-fi electromagnetic coil snap + crisp highpass crack
+      const osc = ctx.createOscillator();
+      const og = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1400, now);
+      osc.frequency.exponentialRampToValueAtTime(180, now + 0.26);
+      og.gain.setValueAtTime(0.45, now);
+      og.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+      osc.connect(og); og.connect(masterGain);
+      osc.start(now); osc.stop(now + 0.3);
+
+      const nSrc = ctx.createBufferSource();
+      nSrc.buffer = sharedNoiseBuf;
+      const nFlt = ctx.createBiquadFilter();
+      nFlt.type = 'highpass';
+      nFlt.frequency.setValueAtTime(2100, now);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.32, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      nSrc.connect(nFlt); nFlt.connect(ng); ng.connect(masterGain);
+      nSrc.start(now, Math.random(), 0.16);
+      return;
+    }
+
     const isShotgun = weaponId === 'shotgun';
     const isSmg = weaponId === 'smg';
     const dur = isShotgun ? 0.28 : isSmg ? 0.11 : 0.16;
@@ -196,6 +283,56 @@ export function createAudioEngine() {
     oGain.gain.exponentialRampToValueAtTime(0.001, now + dur * 0.8);
     osc.connect(oGain); oGain.connect(masterGain);
     osc.start(now); osc.stop(now + dur);
+  }
+
+  function playHeadshot() {
+    if (!ctx || muted) return;
+    const now = ctx.currentTime;
+    for (const [off, f1, f2] of [[0, 2200, 1680], [0.045, 1980, 1320]]) {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f1, now + off);
+      osc.frequency.exponentialRampToValueAtTime(f2, now + off + 0.055);
+      g.gain.setValueAtTime(0.24, now + off);
+      g.gain.exponentialRampToValueAtTime(0.001, now + off + 0.065);
+      osc.connect(g); g.connect(masterGain);
+      osc.start(now + off); osc.stop(now + off + 0.07);
+    }
+  }
+
+  function playOverdrive(entering = true) {
+    if (!ctx || muted) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sawtooth';
+    const flt = ctx.createBiquadFilter();
+    flt.type = 'lowpass';
+    flt.frequency.value = 1800;
+    osc.frequency.setValueAtTime(entering ? 240 : 760, now);
+    osc.frequency.exponentialRampToValueAtTime(entering ? 920 : 180, now + 0.28);
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    osc.connect(flt); flt.connect(g); g.connect(masterGain);
+    osc.start(now); osc.stop(now + 0.36);
+  }
+
+  function playFanfare(isSuccess = true) {
+    if (!ctx || muted) return;
+    const now = ctx.currentTime;
+    const notes = isSuccess ? [523.25, 659.25, 783.99, 1046.5] : [220, 164.8];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = isSuccess ? 'triangle' : 'sawtooth';
+      const t = now + i * (isSuccess ? 0.085 : 0.18);
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(isSuccess ? 0.16 : 0.13, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + (isSuccess ? 0.38 : 0.42));
+      osc.connect(g); g.connect(masterGain);
+      osc.start(t); osc.stop(t + 0.45);
+    });
   }
 
   function playMelee(hit = false) {
@@ -339,23 +476,40 @@ export function createAudioEngine() {
     rainGain.gain.setTargetAtTime(rainOn ? 0.065 : 0, now, 0.15);
   }
 
+  function cycleRadio() {
+    stationIdx = (stationIdx + 1) % RADIO_STATIONS.length;
+    radioOn = stationIdx !== 3;
+    if (unlocked) startRadioLoop();
+    return RADIO_STATIONS[stationIdx];
+  }
+
   return {
     unlock,
     update,
     playCrash,
     playGunshot,
+    playHeadshot,
+    playOverdrive,
+    playFanfare,
     playMelee,
     playHitmarker,
     playReload,
     playPickup,
     playExplosion,
     playHorn,
+    cycleRadio,
+    getRadioName: () => RADIO_STATIONS[stationIdx],
     setMuted(m) {
       muted = m;
       if (masterGain && ctx) masterGain.gain.setTargetAtTime(m ? 0 : 0.44, ctx.currentTime, 0.05);
     },
     isMuted: () => muted,
-    setRadio(on) { radioOn = on; },
-    isRadioOn: () => radioOn,
+    setRadio(on) {
+      radioOn = on;
+      if (!on) stationIdx = 3;
+      else if (stationIdx === 3) stationIdx = 0;
+      if (unlocked) startRadioLoop();
+    },
+    isRadioOn: () => radioOn && stationIdx !== 3,
   };
 }

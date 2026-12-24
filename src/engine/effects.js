@@ -152,8 +152,20 @@ export function createEffectsSystem(scene, sprites) {
     cash: new THREE.MeshBasicMaterial({ color: 0x38ff9c }),
     ammo: new THREE.MeshBasicMaterial({ color: 0xffc94d }),
     medkit: new THREE.MeshBasicMaterial({ color: 0xff4d6d }),
+    grenade: new THREE.MeshBasicMaterial({ color: 0x00f0ff }),
   };
   const pickups = [];
+
+  // ---- 7. Pre-allocated EMP-Frag Grenade Projectile Pool (4 slots) ----
+  const grenGeo = new THREE.SphereGeometry(0.14, 8, 8);
+  const grenMat = new THREE.MeshBasicMaterial({ color: 0xff3355 });
+  const grenades = Array.from({ length: 4 }, () => {
+    const mesh = new THREE.Mesh(grenGeo, grenMat);
+    mesh.visible = false;
+    scene.add(mesh);
+    return { mesh, active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0 };
+  });
+  let grenCursor = 0;
 
   let steamTimer = 0;
 
@@ -300,6 +312,46 @@ export function createEffectsSystem(scene, sprites) {
     }
   }
 
+  function throwGrenade(x, y, z, vx, vy, vz) {
+    const g = grenades[grenCursor];
+    grenCursor = (grenCursor + 1) % grenades.length;
+    g.active = true;
+    g.x = x; g.y = y; g.z = z;
+    g.vx = vx; g.vy = vy; g.vz = vz;
+    g.life = 1.15;
+    g.mesh.position.set(x, y, z);
+    g.mesh.visible = true;
+  }
+
+  function updateGrenades(dt, checkProximityFn, onDetonate) {
+    for (let i = 0; i < grenades.length; i++) {
+      const g = grenades[i];
+      if (!g.active) continue;
+      g.life -= dt;
+      g.vy -= 21 * dt;
+      g.x += g.vx * dt;
+      g.y += g.vy * dt;
+      g.z += g.vz * dt;
+      if (g.y <= 0.16) {
+        g.y = 0.16;
+        g.vy = Math.abs(g.vy) * 0.42;
+        g.vx *= 0.65;
+        g.vz *= 0.65;
+      }
+      g.mesh.position.set(g.x, g.y, g.z);
+      if (Math.random() < 0.45) {
+        acquireSprite(smokeMatShared, g.x, g.y, g.z, 0, 0.7, 0, 0.28, 0.9, 0.24);
+      }
+      const proxHit = g.life < 0.98 && checkProximityFn && checkProximityFn(g.x, g.y, g.z);
+      if (g.life <= 0 || proxHit) {
+        g.active = false;
+        g.mesh.visible = false;
+        spawnExplosion(g.x, g.y, g.z);
+        if (onDetonate) onDetonate(g.x, g.y, g.z);
+      }
+    }
+  }
+
   return {
     spawnSmoke,
     spawnNitro,
@@ -312,6 +364,8 @@ export function createEffectsSystem(scene, sprites) {
     updateAimLaser,
     spawnPickup,
     updatePickups,
+    throwGrenade,
+    updateGrenades,
     addShake(amt) { shakeAmount = Math.min(1.5, shakeAmount + amt); },
     consumeShake: () => shakeAmount,
     setRainConfig(enabled, count) {

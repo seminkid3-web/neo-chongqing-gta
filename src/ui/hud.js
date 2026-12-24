@@ -3,9 +3,11 @@ import * as THREE from 'three';
 const _proj = new THREE.Vector3();
 
 /**
- * GTA 6-style Korean HUD + Live Rotating Minimap Radar (Chunk-Streamed 1.82km Megacity) +
- * Clean Minimalist Center-Dot Crosshair + Hitmarker + Floating NPC Speech Bubbles +
- * Quick Player-to-NPC Interaction Bar!
+ * Director's Cut HUD for Neo-Chongqing 2089:
+ * - Rotating Radar Minimap (1.82km Chunked Megacity + Street Missions ★ + Street Events ⚡)
+ * - Clean Minimalist Center-Dot Crosshair + Hitmarker
+ * - Pooled World-Space NPC Speech Bubbles, Floating Damage/Bonus Popups & Enemy Micro HP Bars
+ * - Boss HP Bar, Fixer Radio Comms, Combo Meter, Mission Stamp, Rank & Overdrive Bars
  */
 export function createHUD(city) {
   const elCash = document.getElementById('hud-cash');
@@ -16,10 +18,20 @@ export function createHUD(city) {
   const elBustFill = document.getElementById('bust-bar-fill');
   const elHpFill = document.getElementById('hp-fill');
   const elArmorFill = document.getElementById('armor-fill');
+  const elOdFill = document.getElementById('od-fill');
+  const elRank = document.getElementById('hud-rank');
+  const elOdVig = document.getElementById('overdrive-vignette');
+  const elBtnOd = document.getElementById('btn-overdrive');
+  const elBtnDriveOd = document.getElementById('btn-drive-overdrive');
+  const elBtnGren = document.getElementById('btn-grenade');
+
   const elSpeedWrap = document.getElementById('speed-cluster');
   const elSpeedNum = document.getElementById('speed-num');
+  const elVehHpFill = document.getElementById('veh-hp-fill');
   const elNitroFill = document.getElementById('nitro-fill');
   const elVehName = document.getElementById('veh-name');
+  const elRadioLabel = document.getElementById('radio-label');
+
   const elDistrict = document.getElementById('district-toast');
   const elPrompt = document.getElementById('context-prompt');
   const elBtnEnter = document.getElementById('btn-enter');
@@ -29,17 +41,35 @@ export function createHUD(city) {
   const elHitmarker = document.getElementById('hitmarker');
   const elWeaponName = document.getElementById('weapon-name');
   const elAmmoNums = document.getElementById('ammo-nums');
+
   const elMissionBanner = document.getElementById('mission-banner');
   const elMissionTitle = document.getElementById('mission-title');
   const elMissionDetail = document.getElementById('mission-detail');
+  const elBossWrap = document.getElementById('boss-bar-wrap');
+  const elBossName = document.getElementById('boss-name');
+  const elBossFill = document.getElementById('boss-hp-fill');
+  const elFixerComms = document.getElementById('fixer-comms');
+  const elFixerText = document.getElementById('fixer-text');
+  const elComboHud = document.getElementById('combo-hud');
+  const elComboMult = document.getElementById('combo-mult');
+  const elComboLabel = document.getElementById('combo-label');
+  const elComboFill = document.getElementById('combo-fill');
+  const elStamp = document.getElementById('mission-stamp');
+  const elStampTitle = document.getElementById('stamp-title');
+  const elStampSub = document.getElementById('stamp-sub');
+
   const elNpcBar = document.getElementById('npc-interact-bar');
   const elNpcName = document.getElementById('npc-target-name');
   const elBtnNpcBuy = document.getElementById('btn-npc-buy');
   const elSpeechLayer = document.getElementById('speech-layer');
   const weaponSlotBtns = document.querySelectorAll('.w-slot');
 
-  // Pre-allocated pool of 4 DOM speech bubbles (zero GC churn!)
+  // Pre-allocated DOM pools (zero GC churn inside animate!)
   const speechPool = [];
+  const popupPool = [];
+  const popups = [];
+  const enemyBarPool = [];
+
   if (elSpeechLayer) {
     for (let i = 0; i < 4; i++) {
       const div = document.createElement('div');
@@ -47,7 +77,24 @@ export function createHUD(city) {
       elSpeechLayer.appendChild(div);
       speechPool.push(div);
     }
+    for (let i = 0; i < 10; i++) {
+      const div = document.createElement('div');
+      div.className = 'world-popup hidden';
+      elSpeechLayer.appendChild(div);
+      popupPool.push(div);
+      popups.push({ active: false, el: div, x: 0, y: 0, z: 0, life: 0, maxLife: 1, text: '', kind: 'hit' });
+    }
+    for (let i = 0; i < 6; i++) {
+      const wrap = document.createElement('div');
+      wrap.className = 'enemy-hp-tag hidden';
+      const fill = document.createElement('div');
+      fill.className = 'enemy-hp-fill';
+      wrap.appendChild(fill);
+      elSpeechLayer.appendChild(wrap);
+      enemyBarPool.push({ wrap, fill });
+    }
   }
+  let popupCursor = 0;
 
   const radarCanvas = document.getElementById('minimap-canvas');
   const rctx = radarCanvas ? radarCanvas.getContext('2d') : null;
@@ -55,6 +102,8 @@ export function createHUD(city) {
   let lastDistrict = '';
   let toastTimer = 0;
   let hitmarkerTimer = 0;
+  let fixerTimer = 0;
+  let stampTimer = 0;
 
   function flashHitmarker(isKill = false) {
     if (!elHitmarker) return;
@@ -63,36 +112,115 @@ export function createHUD(city) {
     elHitmarker.classList.toggle('kill', isKill);
   }
 
-  function updateSpeechBubbles(camera, peds) {
-    if (!speechPool.length || !camera || !peds) return;
-    const W = window.innerWidth;
-    const H = window.innerHeight;
-    let used = 0;
-    for (let i = 0; i < peds.length && used < speechPool.length; i++) {
-      const p = peds[i];
-      if (p.knockedTimer > 0 || p.speechTimer <= 0 || !p.speechText || !p.mesh.visible) continue;
-      _proj.set(p.x, 2.25, p.z);
-      if (_proj.distanceToSquared(camera.position) > 36 * 36) continue;
-      _proj.project(camera);
-      if (_proj.z > 1) continue;
-      const sx = (_proj.x * 0.5 + 0.5) * W;
-      const sy = (-_proj.y * 0.5 + 0.5) * H;
-      if (sx < 40 || sx > W - 40 || sy < 40 || sy > H - 40) continue;
-
-      const el = speechPool[used++];
-      el.textContent = p.speechText;
-      el.style.left = `${sx.toFixed(0)}px`;
-      el.style.top = `${sy.toFixed(0)}px`;
-      el.classList.remove('hidden');
-      el.classList.toggle('alert', p.state === 'call_police' || p.state === 'fight' || p.state === 'flee' || p.state === 'cower');
-      el.classList.toggle('vendor', p.role === 'vendor');
-    }
-    for (let j = used; j < speechPool.length; j++) {
-      speechPool[j].classList.add('hidden');
-    }
+  function showFixerComms(text, duration = 4.6) {
+    if (!elFixerComms || !elFixerText) return;
+    elFixerText.textContent = text;
+    elFixerComms.classList.remove('hidden');
+    fixerTimer = duration;
   }
 
-  function drawMinimap(time, player, vehicles, police, missionObj, rogues) {
+  function showStamp(title, sub, theme = 'gold', duration = 3.4) {
+    if (!elStamp || !elStampTitle || !elStampSub) return;
+    elStampTitle.textContent = title;
+    elStampSub.textContent = sub;
+    elStamp.classList.toggle('red', theme === 'red');
+    elStamp.classList.remove('hidden');
+    stampTimer = duration;
+  }
+
+  function setRadioLabel(name) {
+    if (elRadioLabel) elRadioLabel.textContent = name;
+  }
+
+  function spawnWorldPopup(x, y, z, text, kind = 'hit') {
+    if (!popups.length) return;
+    const p = popups[popupCursor];
+    popupCursor = (popupCursor + 1) % popups.length;
+    p.active = true;
+    p.x = x; p.y = y; p.z = z;
+    p.text = text;
+    p.kind = kind;
+    p.life = kind === 'bonus' ? 1.15 : 0.85;
+    p.maxLife = p.life;
+    p.el.textContent = text;
+    p.el.className = `world-popup ${kind}`;
+  }
+
+  function updateWorldOverlays(dt, camera, peds, cops, rogues) {
+    if (!camera) return;
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+
+    // 1. Speech Bubbles
+    let usedSpeech = 0;
+    if (peds) {
+      for (let i = 0; i < peds.length && usedSpeech < speechPool.length; i++) {
+        const p = peds[i];
+        if (p.knockedTimer > 0 || p.speechTimer <= 0 || !p.speechText || !p.mesh.visible) continue;
+        _proj.set(p.x, 2.25, p.z);
+        if (_proj.distanceToSquared(camera.position) > 36 * 36) continue;
+        _proj.project(camera);
+        if (_proj.z > 1) continue;
+        const sx = (_proj.x * 0.5 + 0.5) * W;
+        const sy = (-_proj.y * 0.5 + 0.5) * H;
+        if (sx < 40 || sx > W - 40 || sy < 40 || sy > H - 40) continue;
+
+        const el = speechPool[usedSpeech++];
+        el.textContent = p.speechText;
+        el.style.left = `${sx.toFixed(0)}px`;
+        el.style.top = `${sy.toFixed(0)}px`;
+        el.classList.remove('hidden');
+        el.classList.toggle('alert', p.state === 'call_police' || p.state === 'fight' || p.state === 'flee' || p.state === 'cower');
+        el.classList.toggle('vendor', p.role === 'vendor');
+      }
+    }
+    for (let j = usedSpeech; j < speechPool.length; j++) speechPool[j].classList.add('hidden');
+
+    // 2. Floating Damage / Headshot / Cash Bonus Popups
+    for (let i = 0; i < popups.length; i++) {
+      const p = popups[i];
+      if (!p.active) continue;
+      p.life -= dt;
+      p.y += dt * 1.45;
+      if (p.life <= 0) {
+        p.active = false;
+        p.el.classList.add('hidden');
+        continue;
+      }
+      _proj.set(p.x, p.y, p.z).project(camera);
+      if (_proj.z > 1) { p.el.classList.add('hidden'); continue; }
+      const sx = (_proj.x * 0.5 + 0.5) * W;
+      const sy = (-_proj.y * 0.5 + 0.5) * H;
+      p.el.style.left = `${sx.toFixed(0)}px`;
+      p.el.style.top = `${sy.toFixed(0)}px`;
+      p.el.style.opacity = String(Math.min(1, (p.life / p.maxLife) * 1.4));
+      p.el.classList.remove('hidden');
+    }
+
+    // 3. Enemy Micro HP Bars (damaged rogues/bosses & foot cops within 38m)
+    let usedBars = 0;
+    const renderBar = (ent) => {
+      if (usedBars >= enemyBarPool.length || ent.dead || ent.isBoss) return;
+      if (ent.hp >= ent.maxHp) return;
+      _proj.set(ent.x, 2.35, ent.z);
+      if (_proj.distanceToSquared(camera.position) > 38 * 38) return;
+      _proj.project(camera);
+      if (_proj.z > 1) return;
+      const sx = (_proj.x * 0.5 + 0.5) * W;
+      const sy = (-_proj.y * 0.5 + 0.5) * H;
+      if (sx < 24 || sx > W - 24 || sy < 24 || sy > H - 24) return;
+      const b = enemyBarPool[usedBars++];
+      b.wrap.style.left = `${sx.toFixed(0)}px`;
+      b.wrap.style.top = `${sy.toFixed(0)}px`;
+      b.fill.style.width = `${Math.max(0, Math.min(100, (ent.hp / ent.maxHp) * 100))}%`;
+      b.wrap.classList.remove('hidden');
+    };
+    if (rogues) for (let i = 0; i < rogues.length; i++) renderBar(rogues[i]);
+    if (cops) for (let i = 0; i < cops.length; i++) renderBar(cops[i]);
+    for (let j = usedBars; j < enemyBarPool.length; j++) enemyBarPool[j].wrap.classList.add('hidden');
+  }
+
+  function drawMinimap(time, player, vehicles, police, missionObj, rogues, streetMarkers, streetEventObj) {
     if (!rctx) return;
     const w = radarCanvas.width;
     const h = radarCanvas.height;
@@ -116,7 +244,7 @@ export function createHUD(city) {
     rctx.translate(cx, cy);
     rctx.rotate(heading - Math.PI);
 
-    // Draw only nearby roads within radar view radius (fast across 1.82km world!)
+    // Nearby roads only
     rctx.fillStyle = '#1e2a3d';
     const rHalf = 11 * scale;
     const span = 260 * scale;
@@ -131,7 +259,7 @@ export function createHUD(city) {
       }
     }
 
-    // Active chunk building footprints
+    // Active chunk footprints
     for (const b of city.buildingRects) {
       const bx = (b.minX - px) * scale;
       const bz = (b.minZ - pz) * scale;
@@ -157,16 +285,30 @@ export function createHUD(city) {
     }
 
     // Primary Garage & Armory beacons
-    const gx = (city.garagePos.x - px) * scale;
-    const gz = (city.garagePos.z - pz) * scale;
-    rctx.fillStyle = '#00ffaa';
-    rctx.beginPath(); rctx.arc(gx, gz, 4.5, 0, Math.PI * 2); rctx.fill();
+    const drawPin = (wx, wz, col, r = 4.2, clamp = false) => {
+      let lx = (wx - px) * scale;
+      let lz = (wz - pz) * scale;
+      const md = Math.hypot(lx, lz);
+      const maxR = cx - 9;
+      if (clamp && md > maxR) { lx = (lx / md) * maxR; lz = (lz / md) * maxR; }
+      else if (md > cx + 10) return;
+      rctx.fillStyle = col;
+      rctx.beginPath(); rctx.arc(lx, lz, r, 0, Math.PI * 2); rctx.fill();
+    };
 
-    if (city.armoryPos) {
-      const ax = (city.armoryPos.x - px) * scale;
-      const az = (city.armoryPos.z - pz) * scale;
-      rctx.fillStyle = '#ffb703';
-      rctx.beginPath(); rctx.arc(ax, az, 4.5, 0, Math.PI * 2); rctx.fill();
+    drawPin(city.garagePos.x, city.garagePos.z, '#00ffaa', 4.5, false);
+    if (city.armoryPos) drawPin(city.armoryPos.x, city.armoryPos.z, '#ffb703', 4.5, false);
+
+    // Street mission markers when no mission is active
+    if (!missionObj && streetMarkers) {
+      for (const m of streetMarkers) {
+        drawPin(m.startX, m.startZ, `#${m.color.toString(16).padStart(6, '0')}`, 4.0, true);
+      }
+    }
+
+    // Emergent Street Event ⚡ marker
+    if (streetEventObj) {
+      drawPin(streetEventObj.x, streetEventObj.z, Math.sin(time * 9) > 0 ? '#00f0ff' : '#ffd166', 5.0, true);
     }
 
     // Civilian vehicles
@@ -176,7 +318,7 @@ export function createHUD(city) {
       const vx = (v.x - px) * scale;
       const vz = (v.z - pz) * scale;
       if (vx * vx + vz * vz > cx * cx * 1.4) continue;
-      rctx.fillStyle = v.typeId === 'hypercar' ? '#00f0ff' : 'rgba(200,220,245,0.65)';
+      rctx.fillStyle = v.driverType === 'mission' ? '#ff8c42' : v.typeId === 'hypercar' ? '#00f0ff' : 'rgba(200,220,245,0.65)';
       rctx.fillRect(vx - 2, vz - 2, 4, 4);
     }
 
@@ -201,10 +343,7 @@ export function createHUD(city) {
 
     for (const fc of police.getFootCops()) {
       if (fc.dead) continue;
-      const fx = (fc.x - px) * scale;
-      const fz = (fc.z - pz) * scale;
-      rctx.fillStyle = flashRed ? '#ff2e4c' : '#38b6ff';
-      rctx.beginPath(); rctx.arc(fx, fz, 3.0, 0, Math.PI * 2); rctx.fill();
+      drawPin(fc.x, fc.z, flashRed ? '#ff2e4c' : '#38b6ff', 3.0, false);
     }
 
     for (const dr of police.getDrones()) {
@@ -218,10 +357,7 @@ export function createHUD(city) {
     if (rogues) {
       for (const r of rogues) {
         if (r.dead) continue;
-        const rx = (r.x - px) * scale;
-        const rz = (r.z - pz) * scale;
-        rctx.fillStyle = '#ff9f1c';
-        rctx.beginPath(); rctx.arc(rx, rz, 3.8, 0, Math.PI * 2); rctx.fill();
+        drawPin(r.x, r.z, r.isBoss ? '#ff2e4c' : '#ff9f1c', r.isBoss ? 5.2 : 3.6, false);
       }
     }
 
@@ -230,10 +366,7 @@ export function createHUD(city) {
       let mz = (missionObj.z - pz) * scale;
       const md = Math.hypot(mx, mz);
       const maxR = cx - 9;
-      if (md > maxR) {
-        mx = (mx / md) * maxR;
-        mz = (mz / md) * maxR;
-      }
+      if (md > maxR) { mx = (mx / md) * maxR; mz = (mz / md) * maxR; }
       rctx.fillStyle = '#ffd166';
       rctx.strokeStyle = '#090e18';
       rctx.lineWidth = 1.5;
@@ -265,14 +398,46 @@ export function createHUD(city) {
     rctx.stroke();
   }
 
-  function update(dt, time, player, vehicles, police, nearbyVehicle, nearArmory, nearbyNpc, district, fps, aimLocked, missionObj, rogues, camera, peds) {
+  function update(dt, time, player, vehicles, police, nearbyVehicle, nearArmory, nearbyNpc, nearMissionTrigger, district, fps, aimLocked, missionObj, bossInfo, streetMarkers, streetEventObj, rogues, camera, peds, progression) {
     if (elCash) elCash.textContent = `¥${player.cash.toLocaleString()}`;
     if (elHpFill) elHpFill.style.width = `${Math.max(0, (player.hp / player.maxHp) * 100)}%`;
     if (elArmorFill) elArmorFill.style.width = `${Math.max(0, (player.armor / player.maxArmor) * 100)}%`;
 
+    if (progression) {
+      const rank = progression.getRankInfo();
+      if (elRank) elRank.textContent = `Lv.${rank.lv} ${rank.title}`;
+      const odOn = progression.isOverdriveActive();
+      const odPct = progression.getOverdriveEnergy();
+      if (elOdFill) elOdFill.style.width = `${odPct}%`;
+      if (elOdVig) elOdVig.classList.toggle('hidden', !odOn);
+      if (elBtnOd) elBtnOd.classList.toggle('toggled', odOn);
+      if (elBtnDriveOd) elBtnDriveOd.classList.toggle('toggled', odOn);
+
+      const combo = progression.getComboInfo();
+      if (elComboHud) {
+        const showC = combo.count >= 2 && combo.timer > 0;
+        elComboHud.classList.toggle('hidden', !showC);
+        if (showC) {
+          if (elComboMult) elComboMult.textContent = `x${combo.mult.toFixed(1)}`;
+          if (elComboLabel) elComboLabel.textContent = `${combo.label} ${combo.count}`;
+          if (elComboFill) elComboFill.style.width = `${(combo.timer / combo.maxTimer) * 100}%`;
+        }
+      }
+    }
+
+    if (elBtnGren) elBtnGren.textContent = `폭탄 ${player.grenades ?? 0}`;
+
     if (hitmarkerTimer > 0) {
       hitmarkerTimer -= dt;
       if (hitmarkerTimer <= 0 && elHitmarker) elHitmarker.classList.add('hidden');
+    }
+    if (fixerTimer > 0) {
+      fixerTimer -= dt;
+      if (fixerTimer <= 0 && elFixerComms) elFixerComms.classList.add('hidden');
+    }
+    if (stampTimer > 0) {
+      stampTimer -= dt;
+      if (stampTimer <= 0 && elStamp) elStamp.classList.add('hidden');
     }
 
     if (elCrosshair) {
@@ -302,7 +467,6 @@ export function createHUD(city) {
       b.classList.toggle('locked', !player.ownedWeapons.has(wid));
     });
 
-    // Quick NPC Interaction Bar
     if (elNpcBar) {
       const showNpc = !player.vehicle && !!nearbyNpc;
       elNpcBar.classList.toggle('hidden', !showNpc);
@@ -313,10 +477,22 @@ export function createHUD(city) {
     }
 
     if (elMissionBanner) {
-      elMissionBanner.classList.toggle('hidden', !missionObj);
+      const bannerObj = missionObj || streetEventObj;
+      elMissionBanner.classList.toggle('hidden', !bannerObj);
       if (missionObj) {
         if (elMissionTitle) elMissionTitle.textContent = missionObj.title;
-        if (elMissionDetail) elMissionDetail.textContent = missionObj.detail;
+        if (elMissionDetail) elMissionDetail.textContent = `${missionObj.detail} · ${missionObj.dist}m`;
+      } else if (streetEventObj) {
+        if (elMissionTitle) elMissionTitle.textContent = streetEventObj.title;
+        if (elMissionDetail) elMissionDetail.textContent = `남은 시간 ${streetEventObj.timer}초`;
+      }
+    }
+
+    if (elBossWrap) {
+      elBossWrap.classList.toggle('hidden', !bossInfo);
+      if (bossInfo) {
+        if (elBossName) elBossName.textContent = bossInfo.name;
+        if (elBossFill) elBossFill.style.width = `${Math.max(0, (bossInfo.hp / bossInfo.maxHp) * 100)}%`;
       }
     }
 
@@ -357,6 +533,7 @@ export function createHUD(city) {
       if (inVeh) {
         const kmh = Math.round(Math.abs(player.vehicle.speed) * 3.8);
         if (elSpeedNum) elSpeedNum.textContent = String(kmh).padStart(3, '0');
+        if (elVehHpFill) elVehHpFill.style.width = `${Math.max(0, (player.vehicle.hp / player.vehicle.maxHp) * 100)}%`;
         if (elNitroFill) elNitroFill.style.width = `${player.vehicle.nitro}%`;
         if (elVehName) elVehName.textContent = player.vehicle.spec.koName;
       }
@@ -376,19 +553,24 @@ export function createHUD(city) {
     }
 
     const canArmory = !player.vehicle && !!nearArmory;
-    const canEnter = !player.vehicle && !canArmory && !!nearbyVehicle;
+    const canMission = !player.vehicle && !canArmory && !!nearMissionTrigger;
+    const canEnter = !player.vehicle && !canArmory && !canMission && !!nearbyVehicle;
     if (elBtnEnter) {
-      elBtnEnter.classList.toggle('highlight', canEnter || canArmory);
+      elBtnEnter.classList.toggle('highlight', canEnter || canArmory || canMission);
       elBtnEnter.textContent = canArmory
         ? '상점'
+        : canMission
+        ? '의뢰'
         : canEnter
         ? (nearbyVehicle.driverType === 'civilian' || nearbyVehicle.driverType === 'police' ? '탈취' : '탑승')
         : '탑승';
     }
     if (elPrompt) {
-      elPrompt.classList.toggle('hidden', !canEnter && !canArmory);
+      elPrompt.classList.toggle('hidden', !canEnter && !canArmory && !canMission);
       if (canArmory) {
-        elPrompt.textContent = '[F] 賽博軍火 · 흑시장 무기 상점 열기';
+        elPrompt.textContent = '[F] 賽博軍火 · 무기 & 사이버웨어 상점';
+      } else if (canMission) {
+        elPrompt.textContent = `[F] 의뢰 시작: ${nearMissionTrigger.ch} ${nearMissionTrigger.title}`;
       } else if (canEnter) {
         const act = nearbyVehicle.driverType === 'civilian' || nearbyVehicle.driverType === 'police' ? '차량 탈취' : '탑승';
         elPrompt.textContent = `[F] ${nearbyVehicle.spec.koName} ${act}`;
@@ -397,8 +579,8 @@ export function createHUD(city) {
 
     if (elFps) elFps.textContent = `${Math.round(fps)} FPS`;
 
-    updateSpeechBubbles(camera, peds);
-    drawMinimap(time, player, vehicles, police, missionObj, rogues);
+    updateWorldOverlays(dt, camera, peds, police.getFootCops(), rogues);
+    drawMinimap(time, player, vehicles, police, missionObj, rogues, streetMarkers, streetEventObj);
   }
 
   function showNotification(text) {
@@ -408,5 +590,13 @@ export function createHUD(city) {
     elDistrict.classList.add('show');
   }
 
-  return { update, showNotification, flashHitmarker };
+  return {
+    update,
+    showNotification,
+    flashHitmarker,
+    showFixerComms,
+    showStamp,
+    spawnWorldPopup,
+    setRadioLabel,
+  };
 }

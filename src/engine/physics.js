@@ -111,6 +111,13 @@ export async function createPhysicsWorld() {
     return { body, collider };
   }
 
+  function removeVehicleBody(phys) {
+    if (!phys || !phys.body) return;
+    try {
+      world.removeRigidBody(phys.body);
+    } catch { /* ignore */ }
+  }
+
   function createCharacterCollider(x, y, z) {
     const body = world.createRigidBody(
       RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(x, y + 0.9, z)
@@ -144,6 +151,7 @@ export async function createPhysicsWorld() {
     addChunkColliders,
     removeChunkColliders,
     createVehicleBody,
+    removeVehicleBody,
     createCharacterCollider,
     moveCharacter,
     step,

@@ -110,6 +110,7 @@ export function applyCombatBonePose(bones, state) {
     npcGesture = 'none', // 'chat' | 'call' | 'cower'
     gestureTime = 0,
     collapseProgress = 0, // 0..1 smooth knee-buckle collapse
+    dodgePhase = 0, // 0..1 crisp tactical dash-roll pose
   } = state;
 
   // 0. Smooth Buckling-Knee Collapse (replaces stiff cardboard fall!)
@@ -124,6 +125,20 @@ export function applyCombatBonePose(bones, state) {
     if (bones.RightLeg) bones.RightLeg.rotation.x += 0.72 * e;
     if (bones.RightArm) bones.RightArm.rotation.z -= 0.65 * e;
     if (bones.LeftArm) bones.LeftArm.rotation.z += 0.65 * e;
+    return;
+  }
+
+  // 0b. Crisp Tactical Dodge Dash-Roll Lean
+  if (dodgePhase > 0.01) {
+    const arc = Math.sin(dodgePhase * Math.PI);
+    if (bones.Spine1) bones.Spine1.rotation.x += arc * 0.72;
+    if (bones.Spine2) bones.Spine2.rotation.x += arc * 0.35;
+    if (bones.LeftUpLeg) bones.LeftUpLeg.rotation.x -= arc * 0.68;
+    if (bones.LeftLeg) bones.LeftLeg.rotation.x += arc * 0.95;
+    if (bones.RightUpLeg) bones.RightUpLeg.rotation.x -= arc * 0.45;
+    if (bones.RightLeg) bones.RightLeg.rotation.x += arc * 0.72;
+    if (bones.RightArm) bones.RightArm.rotation.x = -0.65 * arc;
+    if (bones.LeftArm) bones.LeftArm.rotation.x = -0.65 * arc;
     return;
   }
 
@@ -335,8 +350,16 @@ export function createPlayer(scene, assets, physics, startX = -4.5, startZ = 22)
 
     currentWeapon: 'pistol',
     ownedWeapons: new Set(['unarmed', 'pistol', 'smg']),
-    ammoInMag: { pistol: 12, smg: 32, shotgun: 6 },
-    ammoReserve: { pistol: 96, smg: 160, shotgun: 30 },
+    ammoInMag: { pistol: 12, smg: 32, shotgun: 6, railgun: 8 },
+    ammoReserve: { pistol: 96, smg: 160, shotgun: 30, railgun: 32 },
+    grenades: 3,
+    maxGrenades: 6,
+    damageMult: 1,
+    reloadSpeedMult: 1,
+    dodgeTimer: 0,
+    dodgeCooldown: 0,
+    dodgeDirX: 0,
+    dodgeDirZ: 0,
     reloadTimer: 0,
     reloadDuration: 1.2,
     isAds: false,
@@ -353,6 +376,25 @@ export function createPlayer(scene, assets, physics, startX = -4.5, startZ = 22)
 
     setVisible(v) { char.root.visible = v; },
     getWeaponSpec() { return WEAPON_SPECS[this.currentWeapon] || WEAPON_SPECS.pistol; },
+    triggerDodge(moveX, moveZ, camYaw) {
+      if (this.vehicle || !this.onGround || this.dodgeCooldown > 0) return false;
+      const forwardX = -Math.sin(camYaw);
+      const forwardZ = -Math.cos(camYaw);
+      const rightX = Math.cos(camYaw);
+      const rightZ = -Math.sin(camYaw);
+      let dx = rightX * moveX + forwardX * -moveZ;
+      let dz = rightZ * moveX + forwardZ * -moveZ;
+      const len = Math.hypot(dx, dz);
+      if (len > 0.1) { dx /= len; dz /= len; }
+      else { dx = Math.sin(this.heading); dz = Math.cos(this.heading); }
+      this.dodgeDirX = dx;
+      this.dodgeDirZ = dz;
+      this.dodgeTimer = 0.34;
+      this.dodgeCooldown = 0.95;
+      this.invulnTimer = Math.max(this.invulnTimer, 0.36);
+      this.heading = Math.atan2(dx, dz);
+      return true;
+    },
     switchWeapon(wid) {
       if (!WEAPON_SPECS[wid] || !this.ownedWeapons.has(wid)) return false;
       if (this.currentWeapon === wid) return true;
@@ -434,8 +476,11 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
     if (player.meleeComboReset <= 0) player.meleeStep = 0;
   }
 
+  if (player.dodgeCooldown > 0) player.dodgeCooldown = Math.max(0, player.dodgeCooldown - dt);
+  if (player.dodgeTimer > 0) player.dodgeTimer = Math.max(0, player.dodgeTimer - dt);
+
   if (player.reloadTimer > 0) {
-    player.reloadTimer -= dt;
+    player.reloadTimer -= dt * (player.reloadSpeedMult || 1);
     if (player.reloadTimer <= 0) {
       player.reloadTimer = 0;
       const spec = player.getWeaponSpec();
@@ -464,7 +509,12 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
   const mag = Math.hypot(worldDirX, worldDirZ);
   const maxSpeed = isAimingNow ? 4.4 : (sprint ? 10.6 : 5.6);
 
-  if (mag > 0.08) {
+  if (player.dodgeTimer > 0) {
+    player.vx = player.dodgeDirX * 14.2;
+    player.vz = player.dodgeDirZ * 14.2;
+    player.heading = Math.atan2(player.dodgeDirX, player.dodgeDirZ);
+    player.setAnim('Run', 1.5);
+  } else if (mag > 0.08) {
     const nx = worldDirX / mag;
     const nz = worldDirZ / mag;
     const spd = maxSpeed * Math.min(1, mag);
@@ -489,7 +539,7 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
     player.vz += Math.cos(player.heading) * 6.5 * dt * 10;
   }
 
-  if (isAimingNow) {
+  if (isAimingNow && player.dodgeTimer <= 0) {
     const aimYaw = Math.atan2(forwardX, forwardZ);
     let diff = aimYaw - player.heading;
     while (diff > Math.PI) diff -= Math.PI * 2;
@@ -538,6 +588,7 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
 
   const reloadPhase = player.reloadTimer > 0 ? 1 - player.reloadTimer / (player.reloadDuration || 1.2) : 0;
   const meleePhase = player.meleeTimer > 0 ? 1 - player.meleeTimer / player.meleeDuration : 0;
+  const dodgePhase = player.dodgeTimer > 0 ? 1 - player.dodgeTimer / 0.34 : 0;
   const activeStep = (player.meleeStep + 2) % 3;
   applyCombatBonePose(player.bones, {
     aimBlend: player.aimBlend,
@@ -549,6 +600,7 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
     meleeStep: activeStep,
     airborne: player.airborneBlend,
     flinch: player.hitFlinch,
+    dodgePhase,
   });
 
   player.mesh.position.set(player.x, player.y, player.z);
