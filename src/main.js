@@ -215,6 +215,9 @@ let sceneTriangles = 0;
 let shadowInitialized = false;
 let jumpRequested = false;
 let hitstopTimer = 0;
+let camFovKick = 0;
+let recoilPitchOffset = 0;
+let camRollKick = 0;
 let driftAccum = 0;
 let nearMissCooldown = 0;
 let gunHeatCooldown = 0;
@@ -349,6 +352,21 @@ async function boot() {
           const fi = controls.getFootInput();
           if (player.triggerDodge(fi.moveX, fi.moveZ, camYaw)) {
             audio.playMelee(false);
+            let nearHostile = player.timeSinceHit < 1.2;
+            if (!nearHostile) {
+              for (const r of missions.getRogues()) if (!r.dead && Math.hypot(r.x - player.x, r.z - player.z) < 6.5) { nearHostile = true; break; }
+            }
+            if (!nearHostile) {
+              for (const c of police.getFootCops()) if (!c.dead && Math.hypot(c.x - player.x, c.z - player.z) < 6.5) { nearHostile = true; break; }
+            }
+            if (!nearHostile) {
+              for (const p of peds) if (p.knockedTimer <= 0 && p.state === 'fight' && Math.hypot(p.x - player.x, p.z - player.z) < 6.5) { nearHostile = true; break; }
+            }
+            if (nearHostile) {
+              progression.addOverdrive(14);
+              effects.spawnShockRing(player.x, player.y + 0.12, player.z, 0x00f0ff, 2.8, 0.22, 0, 1, 0);
+              hud.spawnWorldPopup(player.x, player.y + 2.1, player.z, '⚡ 회피!', 'bonus');
+            }
           }
         } else if (action === 'radio') {
           const st = audio.cycleRadio();
@@ -764,30 +782,84 @@ function raycastAim(maxRange = 64, spreadAngle = 0) {
   return { hit: bestHit, endX, endY, endZ };
 }
 
+function findMeleeTarget(maxDist = 4.4) {
+  const fx = -Math.sin(camYaw);
+  const fz = -Math.cos(camYaw);
+  let best = null;
+  let bestScore = Infinity;
+
+  const evalCand = (x, z, priorityBias = 0) => {
+    const dx = x - player.x;
+    const dz = z - player.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 0.05 || d > maxDist) return;
+    const dot = (dx * fx + dz * fz) / d;
+    if (dot < -0.25) return;
+    const score = d + priorityBias - dot * 1.1;
+    if (score < bestScore) { bestScore = score; best = { x, z, d, dx: dx / d, dz: dz / d }; }
+  };
+
+  for (const r of missions.getRogues()) if (!r.dead) evalCand(r.x, r.z, 0);
+  for (const c of police.getFootCops()) if (!c.dead) evalCand(c.x, c.z, 0.25);
+  for (const p of peds) if (p.knockedTimer <= 0 && p.state === 'fight') evalCand(p.x, p.z, 0.35);
+  if (!best) {
+    for (const p of peds) if (p.knockedTimer <= 0) evalCand(p.x, p.z, 1.0);
+    for (const d of city.destructibles) if (!d.knocked) evalCand(d.x, d.z, 1.4);
+  }
+  return best;
+}
+
 function handleMeleeAttack() {
   if (gameState !== 'playing' || player.vehicle) return;
   const triggered = player.triggerMelee();
   if (!triggered) return;
 
+  const isFinisher = triggered.step === 2;
+  const locked = findMeleeTarget(4.4);
+  if (locked) {
+    player.heading = Math.atan2(locked.dx, locked.dz);
+    if (locked.d > 1.2) {
+      const closeDist = Math.max(0, locked.d - 1.15);
+      const lungeSpd = Math.min(18.5, closeDist / 0.14);
+      player.lungeVx = locked.dx * lungeSpd;
+      player.lungeVz = locked.dz * lungeSpd;
+      player.lungeTimer = 0.14;
+    }
+  }
+
   const fx = Math.sin(player.heading), fz = Math.cos(player.heading);
-  const hitX = player.x + fx * 1.45;
-  const hitZ = player.z + fz * 1.45;
-  const dmg = Math.round((triggered.step === 2 ? 48 : 30) * (player.damageMult || 1));
+  const hitX = player.x + fx * (isFinisher ? 1.65 : 1.45);
+  const hitZ = player.z + fz * (isFinisher ? 1.65 : 1.45);
+  const reach = isFinisher ? 2.95 : 2.55;
+  const dmg = Math.round((isFinisher ? 52 : 30) * (player.damageMult || 1));
+  const hitOpts = { isHeavy: isFinisher };
   let landed = false;
   let killed = false;
+
+  // Vivid 3D cyber crescent slash arc on EVERY swing
+  effects.spawnMeleeSlash(player.x + fx * 0.85, player.y + 1.12, player.z + fz * 0.85, player.heading, triggered.step);
+
+  const inArc = (tx, tz) => {
+    const dx = tx - player.x;
+    const dz = tz - player.z;
+    const d = Math.hypot(dx, dz);
+    if (d > reach) return false;
+    if (d < 0.85) return true;
+    return (dx * fx + dz * fz) / d > -0.05;
+  };
 
   // Hit Foot Cops
   const cops = police.getFootCops();
   for (let i = 0; i < cops.length; i++) {
     const c = cops[i];
-    if (!c.dead && Math.hypot(c.x - hitX, c.z - hitZ) < 2.2) {
+    if (!c.dead && inArc(c.x, c.z)) {
       landed = true;
-      hud.spawnWorldPopup(c.x, 2.0, c.z, `-${dmg}`, 'hit');
-      if (police.hitFootCop(i, dmg, fx * 2.2, fz * 2.2, effects)) {
+      hud.spawnWorldPopup(c.x, 2.05, c.z, isFinisher ? `KO! -${dmg}` : `-${dmg}`, isFinisher ? 'crit' : 'hit');
+      if (police.hitFootCop(i, dmg, fx, fz, effects, hitOpts)) {
         killed = true; police.addHeat(45);
         const aw = progression.award('격투 제압', 180, 45, { player, hud, audio });
         progression.addOverdrive(14);
-        hud.spawnWorldPopup(c.x, 2.4, c.z, `+¥${aw.cashGain}`, 'kill');
+        hud.spawnWorldPopup(c.x, 2.45, c.z, `+¥${aw.cashGain}`, 'kill');
       }
     }
   }
@@ -795,45 +867,47 @@ function handleMeleeAttack() {
   const rogues = missions.getRogues();
   for (let i = 0; i < rogues.length; i++) {
     const r = rogues[i];
-    if (!r.dead && Math.hypot(r.x - hitX, r.z - hitZ) < 2.2) {
+    if (!r.dead && inArc(r.x, r.z)) {
       landed = true;
-      hud.spawnWorldPopup(r.x, 2.0, r.z, `-${dmg}`, 'hit');
-      const res = missions.hitRogue(i, dmg, fx * 2.2, fz * 2.2, effects, player, hud, audio, vehicles);
+      hud.spawnWorldPopup(r.x, 2.05, r.z, isFinisher ? `KO! -${dmg}` : `-${dmg}`, isFinisher ? 'crit' : 'hit');
+      const res = missions.hitRogue(i, dmg, fx, fz, effects, player, hud, audio, vehicles, hitOpts);
       if (res.killed) {
         killed = true;
-        const aw = progression.award('격투 처치', r.isBoss ? 500 : 120, r.isBoss ? 140 : 40, { player, hud, audio });
+        const aw = progression.award('격투 처치', r.isBoss ? 500 : 120, r.isBoss ? 180 : 40, { player, hud, audio });
         progression.addOverdrive(r.isBoss ? 30 : 14);
-        hud.spawnWorldPopup(r.x, 2.45, r.z, `KO +¥${aw.cashGain}`, 'kill');
+        hud.spawnWorldPopup(r.x, 2.5, r.z, `KO +¥${aw.cashGain}`, 'kill');
       }
     }
   }
   // Hit Pedestrians
   for (let i = 0; i < peds.length; i++) {
     const p = peds[i];
-    if (p.knockedTimer <= 0 && Math.hypot(p.x - hitX, p.z - hitZ) < 2.1) {
+    if (p.knockedTimer <= 0 && inArc(p.x, p.z)) {
       landed = true;
-      if (damagePedestrian(p, dmg, fx * 2.5, fz * 2.5, effects)) {
+      if (damagePedestrian(p, dmg, fx, fz, effects, hitOpts)) {
         killed = true; police.addHeat(34);
       } else {
         police.addHeat(16);
       }
     }
   }
-  // Hit Vehicles / Props
+  // Hit Props
   for (const d of city.destructibles) {
-    if (!d.knocked && Math.hypot(d.x - hitX, d.z - hitZ) < 2.0) {
+    if (!d.knocked && inArc(d.x, d.z)) {
       landed = true;
       d.knocked = true; d.vx = fx * 10; d.vy = 5; d.vz = fz * 10; d.rotVel = 10; d.respawnTimer = 18;
     }
   }
 
-  audio.playMelee(landed);
+  audio.playMelee(landed, isFinisher);
   if (landed) {
-    effects.spawnMeleeImpact(hitX, player.y + 1.15, hitZ);
-    effects.addShake(triggered.step === 2 ? 0.24 : 0.14);
-    hud.flashHitmarker(killed);
-    audio.playHitmarker(killed);
-    hitstopTimer = killed || triggered.step === 2 ? 0.038 : 0.022;
+    effects.spawnMeleeImpact(hitX, player.y + 1.15, hitZ, triggered.step);
+    effects.addShake(isFinisher ? 0.34 : 0.16);
+    camFovKick = Math.min(3.5, camFovKick + (isFinisher ? 2.6 : 0.9));
+    camRollKick += (triggered.step === 1 ? -1 : 1) * (isFinisher ? 0.028 : 0.014);
+    hud.flashHitmarker(killed ? 'kill' : isFinisher ? 'crit' : 'hit');
+    audio.playHitmarker(killed, isFinisher);
+    hitstopTimer = killed || isFinisher ? 0.052 : 0.026;
   }
 }
 
@@ -861,14 +935,23 @@ function handleFire() {
   player.shootCooldown = spec.fireRate;
   player.aimHoldTimer = 1.65;
   player.recoil = Math.min(1.0, player.recoil + spec.recoilKick);
-  camPitch = Math.max(-0.18, camPitch - spec.recoilKick * 0.012);
+  // Spring-recovering camera recoil kick (no permanent upward pitch drift!)
+  recoilPitchOffset = Math.min(0.14, recoilPitchOffset + spec.recoilKick * 0.026);
+  camFovKick = Math.min(3.5, camFovKick + (spec.id === 'shotgun' || spec.id === 'railgun' ? 2.4 : spec.id === 'pistol' ? 0.8 : 0.42));
 
   player.heading = Math.atan2(-Math.sin(camYaw), -Math.cos(camYaw));
   player.getMuzzleWorldPos(muzzlePos);
 
+  const rightX = Math.cos(camYaw);
+  const rightZ = -Math.sin(camYaw);
   audio.playGunshot(spec.id);
-  effects.spawnMuzzleFlash(muzzlePos.x, muzzlePos.y, muzzlePos.z, spec.muzzleColor, spec.id === 'shotgun' || spec.id === 'railgun' ? 1.35 : 0.9);
-  effects.addShake(spec.recoilKick * 0.16);
+  effects.spawnMuzzleFlash(
+    muzzlePos.x, muzzlePos.y, muzzlePos.z,
+    spec.muzzleColor,
+    spec.id === 'shotgun' || spec.id === 'railgun' ? 1.38 : 0.94,
+    rightX, rightZ
+  );
+  effects.addShake(spec.recoilKick * 0.2);
   panicNearbyPedestrians(peds, player.x, player.z, 30, missions.isActive() || !!missions.getStreetEventObjective());
 
   let anyHit = false;
@@ -878,21 +961,24 @@ function handleFire() {
   let maxNonLethalHeat = 0;
   const fx = Math.sin(player.heading), fz = Math.cos(player.heading);
   const baseDmg = spec.damage * (player.damageMult || 1);
+  const isHeavyGun = spec.id === 'shotgun' || spec.id === 'railgun';
+  const tracerThick = spec.id === 'railgun' ? 2.5 : 1.0;
 
   for (let p = 0; p < spec.pellets; p++) {
     const res = raycastAim(spec.range, spec.spread * (player.isAds ? 0.52 : 1.0));
-    effects.spawnTracer(muzzlePos.x, muzzlePos.y, muzzlePos.z, res.endX, res.endY, res.endZ, spec.tracerColor);
+    effects.spawnTracer(muzzlePos.x, muzzlePos.y, muzzlePos.z, res.endX, res.endY, res.endZ, spec.tracerColor, tracerThick);
 
     const h = res.hit;
     if (!h) continue;
     const isCrit = !!h.isHeadshot;
     const dmg = Math.round(baseDmg * (isCrit ? 2.2 : 1.0));
+    const hitOpts = { isCrit, isHeavy: isHeavyGun, dirX: fx, dirZ: fz };
 
     if (h.kind === 'cop') {
       anyHit = true;
       if (isCrit) anyHeadshot = true;
       hud.spawnWorldPopup(h.x, h.y + 0.35, h.z, isCrit ? `CRIT -${dmg}` : `-${dmg}`, isCrit ? 'crit' : 'hit');
-      if (police.hitFootCop(h.idx, dmg, fx, fz, effects)) {
+      if (police.hitFootCop(h.idx, dmg, fx, fz, effects, hitOpts)) {
         anyKill = true;
         maxShotHeat = Math.max(maxShotHeat, 34);
         const aw = progression.award(isCrit ? '헤드샷!' : '공안 제압', isCrit ? 220 : 140, isCrit ? 60 : 38, { player, hud, audio });
@@ -905,7 +991,7 @@ function handleFire() {
       anyHit = true;
       if (isCrit) anyHeadshot = true;
       hud.spawnWorldPopup(h.x, h.y + 0.35, h.z, isCrit ? `CRIT -${dmg}` : `-${dmg}`, isCrit ? 'crit' : 'hit');
-      const rRes = missions.hitRogue(h.idx, dmg, fx, fz, effects, player, hud, audio, vehicles);
+      const rRes = missions.hitRogue(h.idx, dmg, fx, fz, effects, player, hud, audio, vehicles, hitOpts);
       if (rRes.killed) {
         anyKill = true;
         const isBoss = !!rRes.rogue?.isBoss;
@@ -926,7 +1012,7 @@ function handleFire() {
     } else if (h.kind === 'ped') {
       anyHit = true;
       if (isCrit) anyHeadshot = true;
-      if (damagePedestrian(h.obj, dmg, fx, fz, effects)) {
+      if (damagePedestrian(h.obj, dmg, fx, fz, effects, hitOpts)) {
         anyKill = true;
         maxShotHeat = Math.max(maxShotHeat, missions.isActive() ? 18 : 34);
       } else {
@@ -936,7 +1022,7 @@ function handleFire() {
       anyHit = true;
       const vDmg = Math.round(dmg * (spec.id === 'railgun' ? 1.35 : 0.9));
       h.obj.hp -= vDmg;
-      effects.spawnHitImpact(h.x, h.y, h.z, false);
+      effects.spawnHitImpact(h.x, h.y, h.z, false, hitOpts);
       hud.spawnWorldPopup(h.x, h.y + 0.5, h.z, `-${vDmg}`, 'hit');
       if (h.obj.driverType !== 'mission' && !h.obj.isMissionProtected) {
         if (isActualPoliceVehicle(h.obj)) maxNonLethalHeat = Math.max(maxNonLethalHeat, 18);
@@ -946,7 +1032,7 @@ function handleFire() {
       anyHit = true;
       const d = h.obj;
       d.hp -= dmg;
-      effects.spawnSparks(h.x, h.y, h.z, 8);
+      effects.spawnSparks(h.x, h.y, h.z, 8, -fx, -fz);
       if (d.hp <= 0) {
         d.knocked = true; d.respawnTimer = 18;
         if (d.explosive) {
@@ -961,7 +1047,7 @@ function handleFire() {
         }
       }
     } else if (h.kind === 'building' || h.kind === 'ground') {
-      effects.spawnSparks(h.x, h.y, h.z, 5);
+      effects.spawnHitImpact(h.x, h.y, h.z, false, { dirX: fx, dirZ: fz });
     }
   }
 
@@ -974,10 +1060,11 @@ function handleFire() {
   }
 
   if (anyHit) {
-    hud.flashHitmarker(anyKill || anyHeadshot);
+    hud.flashHitmarker(anyKill ? 'kill' : anyHeadshot ? 'crit' : 'hit');
     if (anyHeadshot) audio.playHeadshot();
-    else audio.playHitmarker(anyKill);
-    if (anyKill) hitstopTimer = 0.036;
+    else audio.playHitmarker(anyKill, anyHeadshot);
+    if (anyKill) hitstopTimer = 0.042;
+    else if (anyHeadshot || isHeavyGun) hitstopTimer = 0.024;
   }
   if (player.ammoInMag[spec.id] === 0 && (player.ammoReserve[spec.id] || 0) > 0) {
     player.startReload();
@@ -986,11 +1073,12 @@ function handleFire() {
 }
 
 function applyExplosionDamage(ex, ez, radius, dmg) {
+  camFovKick = Math.min(3.5, camFovKick + 2.8);
   const cops = police.getFootCops();
   for (let ci = 0; ci < cops.length; ci++) {
     const c = cops[ci];
     if (!c.dead && Math.hypot(c.x - ex, c.z - ez) < radius) {
-      if (police.hitFootCop(ci, dmg, c.x - ex, c.z - ez, effects)) {
+      if (police.hitFootCop(ci, dmg, c.x - ex, c.z - ez, effects, { isHeavy: true })) {
         progression.award('폭발 제압', 180, 48, { player, hud, audio });
         progression.addOverdrive(14);
       }
@@ -1000,7 +1088,7 @@ function applyExplosionDamage(ex, ez, radius, dmg) {
   for (let ri = 0; ri < rogues.length; ri++) {
     const r = rogues[ri];
     if (!r.dead && Math.hypot(r.x - ex, r.z - ez) < radius) {
-      const res = missions.hitRogue(ri, dmg, r.x - ex, r.z - ez, effects, player, hud, audio, vehicles);
+      const res = missions.hitRogue(ri, dmg, r.x - ex, r.z - ez, effects, player, hud, audio, vehicles, { isHeavy: true });
       if (res.killed) {
         progression.award('폭발 처치', r.isBoss ? 600 : 150, r.isBoss ? 180 : 45, { player, hud, audio });
         progression.addOverdrive(18);
@@ -1523,8 +1611,12 @@ function animate(now) {
     }
 
     const onPlayerShot = (dmg) => {
+      const hadArmor = player.armor > 4;
       player.damage(dmg);
-      effects.addShake(0.2);
+      hud.flashDamage(hadArmor);
+      audio.playPlayerHit(hadArmor);
+      effects.addShake(0.24);
+      camRollKick += (Math.random() < 0.5 ? -1 : 1) * 0.02;
       if (player.hp <= 0) triggerEndState('wasted');
     };
 
@@ -1608,6 +1700,10 @@ function animate(now) {
     const wantShoulder = !player.vehicle && (player.isAds || player.aimHoldTimer > 0);
     shoulderBlend += ((wantShoulder ? 1 : 0) - shoulderBlend) * Math.min(1, 10 * dt);
 
+    recoilPitchOffset *= Math.exp(-14 * dt);
+    camFovKick *= Math.exp(-11 * dt);
+    camRollKick *= Math.exp(-12 * dt);
+
     const shake = effects.consumeShake();
     const sx = (Math.random() - 0.5) * shake * 0.6;
     const sy = (Math.random() - 0.5) * shake * 0.42;
@@ -1630,6 +1726,7 @@ function animate(now) {
       camera.position.y += sy;
       camera.lookAt(tmpTarget);
     } else {
+      const effPitch = THREE.MathUtils.clamp(camPitch - recoilPitchOffset, -0.24, 0.78);
       const dist = THREE.MathUtils.lerp(5.2, player.isAds ? 2.65 : 3.35, shoulderBlend);
       const rightOff = THREE.MathUtils.lerp(0.28, 0.78, shoulderBlend);
       const camRightX = Math.cos(camYaw);
@@ -1639,24 +1736,25 @@ function animate(now) {
 
       tmpTarget.set(
         player.x + camRightX * rightOff + camFwdX * (shoulderBlend * 8.0),
-        player.y + THREE.MathUtils.lerp(1.42, 1.56, shoulderBlend) - Math.sin(camPitch) * (shoulderBlend * 4.5),
+        player.y + THREE.MathUtils.lerp(1.42, 1.56, shoulderBlend) - Math.sin(effPitch) * (shoulderBlend * 4.5),
         player.z + camRightZ * rightOff + camFwdZ * (shoulderBlend * 8.0)
       );
       tmpCamPos.set(
-        player.x + camRightX * rightOff + Math.sin(camYaw) * Math.cos(camPitch) * dist,
-        player.y + 1.58 + Math.sin(camPitch) * dist * 0.85,
-        player.z + camRightZ * rightOff + Math.cos(camYaw) * Math.cos(camPitch) * dist
+        player.x + camRightX * rightOff + Math.sin(camYaw) * Math.cos(effPitch) * dist,
+        player.y + 1.58 + Math.sin(effPitch) * dist * 0.85,
+        player.z + camRightZ * rightOff + Math.cos(camYaw) * Math.cos(effPitch) * dist
       );
       camera.position.lerp(tmpCamPos, Math.min(1, 13 * dt));
       camera.position.x += sx;
       camera.position.y += sy;
       camera.lookAt(tmpTarget);
     }
+    if (Math.abs(camRollKick) > 0.0005) camera.rotateZ(camRollKick);
 
-    const targetFov = player.vehicle
+    const targetFov = (player.vehicle
       ? 62 + Math.min(16, Math.abs(player.vehicle.speed) * 0.28)
-      : THREE.MathUtils.lerp(60, player.isAds ? 46 : 52, shoulderBlend);
-    camera.fov += (targetFov - camera.fov) * Math.min(1, 8 * dt);
+      : THREE.MathUtils.lerp(60, player.isAds ? 46 : 52, shoulderBlend)) + camFovKick;
+    camera.fov += (targetFov - camera.fov) * Math.min(1, 12 * dt);
     camera.updateProjectionMatrix();
 
     const wp = WEATHER_PRESETS[currentWeather];

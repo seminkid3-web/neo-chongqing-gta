@@ -288,16 +288,29 @@ export function createAudioEngine() {
   function playHeadshot() {
     if (!ctx || muted) return;
     const now = ctx.currentTime;
-    for (const [off, f1, f2] of [[0, 2200, 1680], [0.045, 1980, 1320]]) {
+    // Visor-shatter high-frequency crack transient
+    if (sharedNoiseBuf) {
+      const nSrc = ctx.createBufferSource();
+      nSrc.buffer = sharedNoiseBuf;
+      const nf = ctx.createBiquadFilter();
+      nf.type = 'highpass'; nf.frequency.value = 3200;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.32, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.048);
+      nSrc.connect(nf); nf.connect(ng); ng.connect(masterGain);
+      nSrc.start(now, Math.random(), 0.055);
+    }
+    // Crisp metallic double chime
+    for (const [off, f1, f2] of [[0, 2350, 1780], [0.042, 2080, 1380]]) {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(f1, now + off);
       osc.frequency.exponentialRampToValueAtTime(f2, now + off + 0.055);
-      g.gain.setValueAtTime(0.24, now + off);
-      g.gain.exponentialRampToValueAtTime(0.001, now + off + 0.065);
+      g.gain.setValueAtTime(0.26, now + off);
+      g.gain.exponentialRampToValueAtTime(0.001, now + off + 0.07);
       osc.connect(g); g.connect(masterGain);
-      osc.start(now + off); osc.stop(now + off + 0.07);
+      osc.start(now + off); osc.stop(now + off + 0.075);
     }
   }
 
@@ -335,7 +348,7 @@ export function createAudioEngine() {
     });
   }
 
-  function playMelee(hit = false) {
+  function playMelee(hit = false, isFinisher = false) {
     if (!ctx || muted || !sharedNoiseBuf) return;
     const now = ctx.currentTime;
     // Fast air whoosh
@@ -343,40 +356,126 @@ export function createAudioEngine() {
     src.buffer = sharedNoiseBuf;
     const flt = ctx.createBiquadFilter();
     flt.type = 'bandpass';
-    flt.frequency.setValueAtTime(hit ? 620 : 1100, now);
-    flt.frequency.exponentialRampToValueAtTime(220, now + 0.14);
+    flt.frequency.setValueAtTime(hit ? 680 : (isFinisher ? 920 : 1180), now);
+    flt.frequency.exponentialRampToValueAtTime(200, now + (isFinisher ? 0.2 : 0.14));
     const g = ctx.createGain();
-    g.gain.setValueAtTime(hit ? 0.42 : 0.16, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    g.gain.setValueAtTime(hit ? 0.46 : 0.19, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + (isFinisher ? 0.22 : 0.15));
     src.connect(flt); flt.connect(g); g.connect(masterGain);
-    src.start(now, Math.random() * 1.2, 0.16);
+    src.start(now, Math.random() * 1.2, 0.24);
 
     if (hit) {
-      // Heavy punch body thud
+      // Mid-high impact crack
+      const cSrc = ctx.createBufferSource();
+      cSrc.buffer = sharedNoiseBuf;
+      const cf = ctx.createBiquadFilter();
+      cf.type = 'bandpass'; cf.frequency.value = 1550; cf.Q.value = 1.2;
+      const cg = ctx.createGain();
+      cg.gain.setValueAtTime(isFinisher ? 0.42 : 0.3, now);
+      cg.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+      cSrc.connect(cf); cf.connect(cg); cg.connect(masterGain);
+      cSrc.start(now, Math.random(), 0.052);
+
+      // Heavy chest sub-thud
       const osc = ctx.createOscillator();
       const og = ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(145, now);
-      osc.frequency.exponentialRampToValueAtTime(38, now + 0.12);
-      og.gain.setValueAtTime(0.45, now);
-      og.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+      osc.frequency.setValueAtTime(165, now);
+      osc.frequency.exponentialRampToValueAtTime(36, now + 0.13);
+      og.gain.setValueAtTime(isFinisher ? 0.56 : 0.48, now);
+      og.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
       osc.connect(og); og.connect(masterGain);
-      osc.start(now); osc.stop(now + 0.14);
+      osc.start(now); osc.stop(now + 0.16);
+
+      if (isFinisher) {
+        // Finisher deep sub-boom + electric snap
+        const boom = ctx.createOscillator();
+        const bg = ctx.createGain();
+        boom.type = 'triangle';
+        boom.frequency.setValueAtTime(115, now);
+        boom.frequency.exponentialRampToValueAtTime(25, now + 0.24);
+        bg.gain.setValueAtTime(0.55, now);
+        bg.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+        boom.connect(bg); bg.connect(masterGain);
+        boom.start(now); boom.stop(now + 0.28);
+
+        const snap = ctx.createOscillator();
+        const sg = ctx.createGain();
+        snap.type = 'sawtooth';
+        snap.frequency.setValueAtTime(1900, now);
+        snap.frequency.exponentialRampToValueAtTime(420, now + 0.075);
+        sg.gain.setValueAtTime(0.18, now);
+        sg.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+        snap.connect(sg); sg.connect(masterGain);
+        snap.start(now); snap.stop(now + 0.09);
+      }
     }
   }
 
-  function playHitmarker(kill = false) {
+  function playHitmarker(kill = false, isCrit = false) {
     if (!ctx || muted) return;
     const now = ctx.currentTime;
+    // Layered flesh/kevlar thump beneath crisp hitmarker click
+    const thump = ctx.createOscillator();
+    const tg = ctx.createGain();
+    thump.type = 'sine';
+    thump.frequency.setValueAtTime(kill ? 250 : 230, now);
+    thump.frequency.exponentialRampToValueAtTime(kill ? 52 : 72, now + (kill ? 0.09 : 0.048));
+    tg.gain.setValueAtTime(kill ? 0.34 : 0.22, now);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + (kill ? 0.1 : 0.052));
+    thump.connect(tg); tg.connect(masterGain);
+    thump.start(now); thump.stop(now + 0.11);
+
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(kill ? 1480 : 1950, now);
+    osc.frequency.setValueAtTime(kill ? 1480 : (isCrit ? 2280 : 1950), now);
     osc.frequency.exponentialRampToValueAtTime(kill ? 680 : 1150, now + 0.055);
-    g.gain.setValueAtTime(kill ? 0.24 : 0.16, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    g.gain.setValueAtTime(kill ? 0.26 : 0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.062);
     osc.connect(g); g.connect(masterGain);
-    osc.start(now); osc.stop(now + 0.065);
+    osc.start(now); osc.stop(now + 0.068);
+
+    if (kill) {
+      // Kill-confirm secondary chime
+      const kc = ctx.createOscillator();
+      const kcg = ctx.createGain();
+      kc.type = 'sine';
+      kc.frequency.setValueAtTime(1180, now + 0.05);
+      kc.frequency.exponentialRampToValueAtTime(1620, now + 0.12);
+      kcg.gain.setValueAtTime(0.22, now + 0.05);
+      kcg.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      kc.connect(kcg); kcg.connect(masterGain);
+      kc.start(now + 0.05); kc.stop(now + 0.15);
+    }
+  }
+
+  function playPlayerHit(armorAbsorbed = false) {
+    if (!ctx || muted) return;
+    const now = ctx.currentTime;
+    if (armorAbsorbed) {
+      // Metallic cyber-armor deflection zip
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(1680, now);
+      osc.frequency.exponentialRampToValueAtTime(520, now + 0.09);
+      g.gain.setValueAtTime(0.2, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      osc.connect(g); g.connect(masterGain);
+      osc.start(now); osc.stop(now + 0.11);
+    } else {
+      // Heavy raw-HP chest impact thump
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(125, now);
+      osc.frequency.exponentialRampToValueAtTime(36, now + 0.16);
+      g.gain.setValueAtTime(0.45, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      osc.connect(g); g.connect(masterGain);
+      osc.start(now); osc.stop(now + 0.2);
+    }
   }
 
   function playReload() {
@@ -493,6 +592,7 @@ export function createAudioEngine() {
     playFanfare,
     playMelee,
     playHitmarker,
+    playPlayerHit,
     playReload,
     playPickup,
     playExplosion,

@@ -21,6 +21,7 @@ export function createHUD(city) {
   const elOdFill = document.getElementById('od-fill');
   const elRank = document.getElementById('hud-rank');
   const elOdVig = document.getElementById('overdrive-vignette');
+  const elDmgVig = document.getElementById('damage-vignette');
   const elBtnOd = document.getElementById('btn-overdrive');
   const elBtnDriveOd = document.getElementById('btn-drive-overdrive');
   const elBtnGren = document.getElementById('btn-grenade');
@@ -103,14 +104,30 @@ export function createHUD(city) {
   let lastDistrict = '';
   let toastTimer = 0;
   let hitmarkerTimer = 0;
+  let hmScale = 1.0;
+  let damageFlashTimer = 0;
+  let damageArmorOnly = false;
   let fixerTimer = 0;
   let stampTimer = 0;
 
-  function flashHitmarker(isKill = false) {
+  function flashHitmarker(tier = 'hit') {
     if (!elHitmarker) return;
-    hitmarkerTimer = isKill ? 0.24 : 0.14;
+    const mode = tier === true ? 'kill' : tier === false ? 'hit' : tier;
+    hitmarkerTimer = mode === 'kill' ? 0.28 : mode === 'crit' ? 0.22 : 0.14;
+    hmScale = mode === 'kill' ? 1.45 : mode === 'crit' ? 1.32 : 1.18;
+    elHitmarker.style.setProperty('--hm-scale', hmScale.toFixed(2));
     elHitmarker.classList.remove('hidden');
-    elHitmarker.classList.toggle('kill', isKill);
+    elHitmarker.classList.toggle('kill', mode === 'kill');
+    elHitmarker.classList.toggle('crit', mode === 'crit');
+  }
+
+  function flashDamage(armorOnly = false) {
+    if (!elDmgVig) return;
+    damageArmorOnly = !!armorOnly;
+    damageFlashTimer = armorOnly ? 0.24 : 0.34;
+    elDmgVig.classList.toggle('armor', damageArmorOnly);
+    elDmgVig.classList.remove('hidden');
+    elDmgVig.style.opacity = armorOnly ? '0.78' : '0.92';
   }
 
   function showFixerComms(text, duration = 4.6) {
@@ -192,8 +209,11 @@ export function createHUD(city) {
       if (_proj.z > 1) { p.el.classList.add('hidden'); continue; }
       const sx = (_proj.x * 0.5 + 0.5) * W;
       const sy = (-_proj.y * 0.5 + 0.5) * H;
+      const age = p.maxLife - p.life;
+      const pop = age < 0.15 ? 1 + (1 - age / 0.15) * (p.kind === 'crit' || p.kind === 'kill' ? 0.58 : 0.34) : 1.0;
       p.el.style.left = `${sx.toFixed(0)}px`;
       p.el.style.top = `${sy.toFixed(0)}px`;
+      p.el.style.transform = `translate(-50%, -100%) scale(${pop.toFixed(2)})`;
       p.el.style.opacity = String(Math.min(1, (p.life / p.maxLife) * 1.4));
       p.el.classList.remove('hidden');
     }
@@ -431,7 +451,25 @@ export function createHUD(city) {
 
     if (hitmarkerTimer > 0) {
       hitmarkerTimer -= dt;
+      hmScale += (1.0 - hmScale) * Math.min(1, dt * 16);
+      if (elHitmarker) elHitmarker.style.setProperty('--hm-scale', hmScale.toFixed(2));
       if (hitmarkerTimer <= 0 && elHitmarker) elHitmarker.classList.add('hidden');
+    }
+    if (elDmgVig) {
+      if (damageFlashTimer > 0) {
+        damageFlashTimer -= dt;
+        const maxT = damageArmorOnly ? 0.24 : 0.34;
+        elDmgVig.style.opacity = String(Math.max(0, (damageFlashTimer / maxT) * (damageArmorOnly ? 0.78 : 0.92)));
+        elDmgVig.classList.toggle('armor', damageArmorOnly);
+        elDmgVig.classList.remove('hidden');
+      } else if (player.hp > 0 && player.hp < 28) {
+        const pulse = 0.22 + Math.sin(time * 6.5) * 0.14;
+        elDmgVig.classList.remove('armor');
+        elDmgVig.style.opacity = pulse.toFixed(2);
+        elDmgVig.classList.remove('hidden');
+      } else {
+        elDmgVig.classList.add('hidden');
+      }
     }
     if (fixerTimer > 0) {
       fixerTimer -= dt;
@@ -609,6 +647,7 @@ export function createHUD(city) {
     update,
     showNotification,
     flashHitmarker,
+    flashDamage,
     showFixerComms,
     showStamp,
     spawnWorldPopup,

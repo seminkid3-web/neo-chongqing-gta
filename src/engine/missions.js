@@ -252,6 +252,7 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
       bones: char.bones,
       mixer: char.mixer,
       setAnim: char.setAnim,
+      setHitFlash: char.setHitFlash,
       weaponRig,
       weapon,
       name,
@@ -267,6 +268,12 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
       strafeSign: Math.random() < 0.5 ? 1 : -1,
       recoil: 0,
       hitFlinch: 0,
+      hitFlash: 0,
+      hitVariant: 0,
+      deathStyle: 'crumple_fwd',
+      knockVx: 0,
+      knockVz: 0,
+      staggerTimer: 0,
       aimBlend: 0,
       dead: false,
       deadTimer: 0,
@@ -473,15 +480,22 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
     }
   }
 
-  function hitRogue(idx, dmg, knockX, knockZ, effects, player, hud, audio, vehicles) {
+  function hitRogue(idx, dmg, knockX, knockZ, effects, player, hud, audio, vehicles, opts = {}) {
     const r = rogues[idx];
     if (!r || r.dead) return { killed: false, rogue: r };
+    const { isCrit = false, isHeavy = false } = opts || {};
     r.hp -= dmg;
-    r.hitFlinch = 1.0;
-    const kn = r.isBoss ? 0.14 : 0.35;
-    r.x += knockX * kn;
-    r.z += knockZ * kn;
-    effects?.spawnHitImpact?.(r.x, getSidewalkY(r.x, r.z) + 1.25, r.z, true);
+    r.hitFlash = 1.0;
+    r.hitFlinch = isCrit || isHeavy ? 1.25 : 1.0;
+    r.hitVariant = isCrit ? 0 : isHeavy ? 1 : (2 + Math.floor(Math.random() * 2));
+    r.staggerTimer = r.isBoss ? 0.14 : (isHeavy || isCrit ? 0.42 : 0.22);
+    const len = Math.hypot(knockX, knockZ) || 1;
+    const nx = knockX / len;
+    const nz = knockZ / len;
+    const kn = (isHeavy ? 11.2 : 4.6) * (r.isBoss ? 0.35 : 1.0);
+    r.knockVx = nx * kn;
+    r.knockVz = nz * kn;
+    effects?.spawnHitImpact?.(r.x, getSidewalkY(r.x, r.z) + 1.25, r.z, true, { isCrit, isHeavy, dirX: nx, dirZ: nz });
 
     // Ch.6 Final Boss reinforcement phase at < 50% HP
     if (r.isBoss && active?.id === 'syndicate_finale' && !r.reinforced && r.hp > 0 && r.hp < r.maxHp * 0.5) {
@@ -494,6 +508,7 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
     if (r.hp <= 0) {
       r.dead = true;
       r.deadTimer = 6.5;
+      r.deathStyle = isHeavy ? 'back_launch' : isCrit ? 'spin_fall' : 'crumple_fwd';
       r.weaponRig.group.visible = false;
       const py = getSidewalkY(r.x, r.z);
       effects?.spawnPickup?.('cash', r.x, py, r.z, r.isBoss ? 600 : 180);
@@ -575,13 +590,44 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
     let nearestD = Infinity;
     for (let i = rogues.length - 1; i >= 0; i--) {
       const r = rogues[i];
+      if (r.hitFlash > 0) {
+        r.hitFlash = Math.max(0, r.hitFlash - dt * 9.5);
+        if (r.setHitFlash) r.setHitFlash(r.hitFlash, r.hitVariant === 0 ? 0xffb703 : 0xff2244);
+      }
+      if (r.staggerTimer > 0) r.staggerTimer = Math.max(0, r.staggerTimer - dt);
+
+      const hasKnock = Math.hypot(r.knockVx || 0, r.knockVz || 0) > 0.08;
+      if (hasKnock && (!r.dead || r.collapseAnim < 0.88)) {
+        r.x += r.knockVx * dt;
+        r.z += r.knockVz * dt;
+        const damp = Math.exp(-10 * dt);
+        r.knockVx *= damp;
+        r.knockVz *= damp;
+        for (const b of city.colliders) {
+          if (r.x > b.minX - 0.6 && r.x < b.maxX + 0.6 && r.z > b.minZ - 0.6 && r.z < b.maxZ + 0.6) {
+            r.x -= r.knockVx * dt * 1.4;
+            r.z -= r.knockVz * dt * 1.4;
+            r.knockVx = 0; r.knockVz = 0;
+            break;
+          }
+        }
+      }
+
       if (r.dead) {
         r.deadTimer -= dt;
-        r.collapseAnim = Math.min(1, r.collapseAnim + dt * 3.2);
+        r.collapseAnim = Math.min(1, r.collapseAnim + dt * 3.1);
         const fall = r.collapseAnim * r.collapseAnim;
-        r.mesh.rotation.x = THREE.MathUtils.lerp(0, Math.PI * 0.47, fall);
-        r.mesh.position.y = THREE.MathUtils.lerp(r.mesh.position.y, 0.25, Math.min(1, dt * 8));
-        applyCombatBonePose(r.bones, { collapseProgress: r.collapseAnim });
+        if (r.deathStyle === 'back_launch') {
+          r.mesh.rotation.x = THREE.MathUtils.lerp(0, -Math.PI * 0.47, fall);
+        } else if (r.deathStyle === 'spin_fall') {
+          r.mesh.rotation.x = THREE.MathUtils.lerp(0, -Math.PI * 0.44, fall);
+          r.mesh.rotation.y += dt * (1 - r.collapseAnim) * 4.5;
+        } else {
+          r.mesh.rotation.x = THREE.MathUtils.lerp(0, Math.PI * 0.47, fall);
+        }
+        r.mesh.position.set(r.x, THREE.MathUtils.lerp(r.mesh.position.y, 0.25, Math.min(1, dt * 8)), r.z);
+        applyCombatBonePose(r.bones, { collapseProgress: r.collapseAnim, deathStyle: r.deathStyle });
+        if (r.collapseAnim >= 0.99 && r.setHitFlash) r.setHitFlash(0);
         if (r.deadTimer <= 0) {
           scene.remove(r.mesh);
           rogues.splice(i, 1);
@@ -590,7 +636,7 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
       }
 
       if (r.recoil > 0) r.recoil = Math.max(0, r.recoil - dt * 6);
-      if (r.hitFlinch > 0) r.hitFlinch = Math.max(0, r.hitFlinch - dt * 5);
+      if (r.hitFlinch > 0) r.hitFlinch = Math.max(0, r.hitFlinch - dt * 4.5);
 
       const dx = px - r.x, dz = pz - r.z;
       const dist = Math.hypot(dx, dz) || 1;
@@ -609,7 +655,9 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
       }
 
       const tx = targetX - r.x, tz = targetZ - r.z;
-      if (r.runner) {
+      if (r.staggerTimer > 0) {
+        r.setAnim('idle', 1.0);
+      } else if (r.runner) {
         // Flee away from player
         r.heading = Math.atan2(-dx, -dz);
         if (dist < 65) {
@@ -660,13 +708,21 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
               targetX + (hit ? 0 : (Math.random() - 0.5) * 2.4),
               targetY,
               targetZ + (hit ? 0 : (Math.random() - 0.5) * 2.4),
-              tracerCol
+              tracerCol,
+              r.weapon === 'railgun' ? 2.2 : 1.0
             );
             audio?.playGunshot?.(r.weapon);
             if (hit) {
               if (targetNpc) {
                 targetNpc.hp -= 12;
-                if (targetNpc.hp <= 0) { targetNpc.dead = true; targetNpc.deadTimer = 5; targetNpc.weaponRig.group.visible = false; }
+                targetNpc.hitFlash = 0.85;
+                targetNpc.hitFlinch = 0.9;
+                if (targetNpc.hp <= 0) {
+                  targetNpc.dead = true;
+                  targetNpc.deadTimer = 5;
+                  targetNpc.deathStyle = 'crumple_fwd';
+                  targetNpc.weaponRig.group.visible = false;
+                }
               } else if (onShotHit) {
                 onShotHit(r.weapon === 'railgun' ? 14 : r.weapon === 'shotgun' ? 9 : 6);
               }
@@ -675,13 +731,14 @@ export function createMissionSystem(scene, city, assets, sprites, physics, progr
         }
       }
 
-      r.aimBlend += ((targetDist < 42 && !r.runner ? 1.0 : 0.2) - r.aimBlend) * Math.min(1, 10 * dt);
+      r.aimBlend += ((targetDist < 42 && !r.runner && r.staggerTimer <= 0 ? 1.0 : 0.2) - r.aimBlend) * Math.min(1, 10 * dt);
       r.mixer.update(dt);
       applyCombatBonePose(r.bones, {
         aimBlend: r.aimBlend,
         twoHanded: true,
         recoil: r.recoil,
         flinch: r.hitFlinch,
+        hitVariant: r.hitVariant || 0,
       });
 
       const sy = getSidewalkY(r.x, r.z);

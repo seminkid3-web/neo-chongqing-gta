@@ -155,7 +155,7 @@ html, body {
   left: 50%;
   width: 24px;
   height: 24px;
-  transform: translate(-50%, -50%) rotate(45deg);
+  transform: translate(-50%, -50%) rotate(45deg) scale(var(--hm-scale, 1));
   pointer-events: none;
   z-index: 13;
 }
@@ -168,9 +168,26 @@ html, body {
 }
 #hitmarker::before { left: 50%; top: 0; width: 2px; height: 100%; transform: translateX(-50%); }
 #hitmarker::after { top: 50%; left: 0; height: 2px; width: 100%; transform: translateY(-50%); }
+#hitmarker.crit::before, #hitmarker.crit::after {
+  background: #ffd166;
+  box-shadow: 0 0 10px #ffd166;
+}
 #hitmarker.kill::before, #hitmarker.kill::after {
   background: #ff2e4c;
-  box-shadow: 0 0 10px #ff2e4c;
+  box-shadow: 0 0 12px #ff2e4c;
+}
+#damage-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 8;
+  box-shadow: inset 0 0 95px rgba(255, 24, 60, 0.72);
+  background: radial-gradient(circle, rgba(255, 24, 60, 0) 56%, rgba(255, 24, 60, 0.22) 100%);
+  transition: opacity 0.08s linear;
+}
+#damage-vignette.armor {
+  box-shadow: inset 0 0 85px rgba(0, 225, 255, 0.62);
+  background: radial-gradient(circle, rgba(0, 225, 255, 0) 58%, rgba(0, 225, 255, 0.16) 100%);
 }
 
 /* ---- TITLE SCREEN ---- */

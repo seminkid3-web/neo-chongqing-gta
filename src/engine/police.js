@@ -122,6 +122,7 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
       bones: char.bones,
       mixer: char.mixer,
       setAnim: char.setAnim,
+      setHitFlash: char.setHitFlash,
       weaponRig,
       beacon,
       x,
@@ -133,6 +134,12 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
       shootTimer: 1.1 + Math.random() * 0.8,
       recoil: 0,
       hitFlinch: 0,
+      hitFlash: 0,
+      hitVariant: 0,
+      deathStyle: 'crumple_fwd',
+      knockVx: 0,
+      knockVz: 0,
+      staggerTimer: 0,
       aimBlend: 0,
       deadTimer: 0,
       dead: false,
@@ -383,16 +390,47 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
       updateVehiclePhysics(pv, aiInput, dt, city, effects, false);
     }
 
-    // Update Armed Foot Police Officers (tactical chase, aim pose, gunfights!)
+    // Update Armed Foot Police Officers (tactical chase, aim pose, hit physics, gunfights!)
     for (let i = footCops.length - 1; i >= 0; i--) {
       const c = footCops[i];
+      if (c.hitFlash > 0) {
+        c.hitFlash = Math.max(0, c.hitFlash - dt * 9.5);
+        if (c.setHitFlash) c.setHitFlash(c.hitFlash, c.hitVariant === 0 ? 0xffb703 : 0xff2244);
+      }
+      if (c.staggerTimer > 0) c.staggerTimer = Math.max(0, c.staggerTimer - dt);
+
+      const hasKnock = Math.hypot(c.knockVx || 0, c.knockVz || 0) > 0.08;
+      if (hasKnock && (!c.dead || (c.deadBlend || 0) < 0.88)) {
+        c.x += c.knockVx * dt;
+        c.z += c.knockVz * dt;
+        const damp = Math.exp(-10 * dt);
+        c.knockVx *= damp;
+        c.knockVz *= damp;
+        for (const b of city.colliders) {
+          if (c.x > b.minX - 0.6 && c.x < b.maxX + 0.6 && c.z > b.minZ - 0.6 && c.z < b.maxZ + 0.6) {
+            c.x -= c.knockVx * dt * 1.4;
+            c.z -= c.knockVz * dt * 1.4;
+            c.knockVx = 0; c.knockVz = 0;
+            break;
+          }
+        }
+      }
+
       if (c.dead) {
         c.deadTimer -= dt;
-        c.deadBlend = Math.min(1, (c.deadBlend || 0) + dt * 3.4);
+        c.deadBlend = Math.min(1, (c.deadBlend || 0) + dt * 3.2);
         const fall = c.deadBlend * c.deadBlend;
-        c.mesh.rotation.x = THREE.MathUtils.lerp(0, Math.PI * 0.47, fall);
-        c.mesh.position.y = THREE.MathUtils.lerp(c.mesh.position.y, 0.24, Math.min(1, dt * 8));
-        applyCombatBonePose(c.bones, { collapseProgress: c.deadBlend });
+        if (c.deathStyle === 'back_launch') {
+          c.mesh.rotation.x = THREE.MathUtils.lerp(0, -Math.PI * 0.47, fall);
+        } else if (c.deathStyle === 'spin_fall') {
+          c.mesh.rotation.x = THREE.MathUtils.lerp(0, -Math.PI * 0.44, fall);
+          c.mesh.rotation.y += dt * (1 - c.deadBlend) * 4.5;
+        } else {
+          c.mesh.rotation.x = THREE.MathUtils.lerp(0, Math.PI * 0.47, fall);
+        }
+        c.mesh.position.set(c.x, THREE.MathUtils.lerp(c.mesh.position.y, 0.24, Math.min(1, dt * 8)), c.z);
+        applyCombatBonePose(c.bones, { collapseProgress: c.deadBlend, deathStyle: c.deathStyle });
+        if (c.deadBlend >= 0.99 && c.setHitFlash) c.setHitFlash(0);
         if (c.deadTimer <= 0) {
           scene.remove(c.mesh);
           footCops.splice(i, 1);
@@ -401,7 +439,7 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
       }
 
       if (c.recoil > 0) c.recoil = Math.max(0, c.recoil - dt * 6);
-      if (c.hitFlinch > 0) c.hitFlinch = Math.max(0, c.hitFlinch - dt * 5);
+      if (c.hitFlinch > 0) c.hitFlinch = Math.max(0, c.hitFlinch - dt * 4.5);
       c.beacon.material.color.setHex(flashA ? 0xff1e3c : 0x2aa8ff);
 
       const dx = px - c.x;
@@ -417,7 +455,9 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
       c.heading = Math.atan2(dx, dz);
       const inFireRange = dist < 34;
 
-      if (dist > 17) {
+      if (c.staggerTimer > 0) {
+        c.setAnim('idle', 1.0);
+      } else if (dist > 17) {
         const spd = stars === 1 ? 5.2 : 6.1;
         c.x += (dx / dist) * spd * dt;
         c.z += (dz / dist) * spd * dt;
@@ -441,7 +481,7 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
         }
       }
 
-      c.aimBlend += ((inFireRange ? 1 : 0.25) - c.aimBlend) * Math.min(1, 10 * dt);
+      c.aimBlend += ((inFireRange && c.staggerTimer <= 0 ? 1 : 0.25) - c.aimBlend) * Math.min(1, 10 * dt);
       c.mixer.update(dt);
       applyCombatBonePose(c.bones, {
         aimBlend: c.aimBlend,
@@ -449,6 +489,7 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
         twoHanded: true,
         recoil: c.recoil,
         flinch: c.hitFlinch,
+        hitVariant: c.hitVariant || 0,
       });
 
       const localX = ((c.x % 76) + 76) % 76;
@@ -467,8 +508,8 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
         c.weaponRig.group.lookAt(_copAim);
       }
 
-      // Fire visible red bursts with fair escalating spread
-      if (inFireRange) {
+      // Fire visible red bursts with fair escalating spread (paused while staggered!)
+      if (inFireRange && c.staggerTimer <= 0) {
         c.shootTimer -= dt;
         if (c.shootTimer <= 0) {
           c.shootTimer = (stars === 1 ? 2.1 : c.isSwatOfficer ? 1.2 : 1.55) + Math.random() * 0.9;
@@ -571,17 +612,26 @@ export function createPoliceSystem(scene, city, sprites, assets, physics) {
     addHeat,
     clearWanted,
     update,
-    hitFootCop(idx, dmg, knockX, knockZ, effects) {
+    hitFootCop(idx, dmg, knockX, knockZ, effects, opts = {}) {
       const c = footCops[idx];
       if (!c || c.dead) return false;
+      const { isCrit = false, isHeavy = false } = opts || {};
       c.hp -= dmg;
-      c.hitFlinch = 1.0;
-      c.x += knockX * 0.35;
-      c.z += knockZ * 0.35;
-      effects.spawnHitImpact(c.x, 1.25, c.z, true);
+      c.hitFlash = 1.0;
+      c.hitFlinch = isCrit || isHeavy ? 1.25 : 1.0;
+      c.hitVariant = isCrit ? 0 : isHeavy ? 1 : (2 + Math.floor(Math.random() * 2));
+      c.staggerTimer = isHeavy || isCrit ? 0.42 : 0.22;
+      const len = Math.hypot(knockX, knockZ) || 1;
+      const nx = knockX / len;
+      const nz = knockZ / len;
+      const kn = isHeavy ? 11.0 : 4.6;
+      c.knockVx = nx * kn;
+      c.knockVz = nz * kn;
+      effects.spawnHitImpact(c.x, 1.25, c.z, true, { isCrit, isHeavy, dirX: nx, dirZ: nz });
       if (c.hp <= 0) {
         c.dead = true;
         c.deadTimer = 8.0;
+        c.deathStyle = isHeavy ? 'back_launch' : isCrit ? 'spin_fall' : 'crumple_fwd';
         c.weaponRig.group.visible = false;
         effects.spawnPickup('cash', c.x, 0.2, c.z, c.isSwatOfficer ? 320 : 180);
         effects.spawnPickup('ammo', c.x + 0.6, 0.2, c.z - 0.4, 1);

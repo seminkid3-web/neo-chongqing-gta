@@ -776,9 +776,81 @@ export function createEffectSprites() {
   lctx.closePath();
   lctx.fill();
 
+  // Razor-sharp ballistic star flare (4 long cardinal + 4 diagonal tapered spikes)
+  const fc = makeCanvas(128, 128);
+  const fctx = fc.getContext('2d');
+  fctx.save();
+  fctx.translate(64, 64);
+  const drawSpike = (angle, len, width, alpha) => {
+    fctx.save();
+    fctx.rotate(angle);
+    const sg2 = fctx.createLinearGradient(0, 0, len, 0);
+    sg2.addColorStop(0, `rgba(255,255,245,${alpha})`);
+    sg2.addColorStop(0.35, `rgba(255,235,180,${alpha * 0.65})`);
+    sg2.addColorStop(1, 'rgba(255,190,90,0)');
+    fctx.fillStyle = sg2;
+    fctx.beginPath();
+    fctx.moveTo(0, -width);
+    fctx.lineTo(len, 0);
+    fctx.lineTo(0, width);
+    fctx.lineTo(-len * 0.12, 0);
+    fctx.closePath();
+    fctx.fill();
+    fctx.restore();
+  };
+  for (let i = 0; i < 4; i++) drawSpike(i * Math.PI * 0.5, 62, 7.5, 1.0);
+  for (let i = 0; i < 4; i++) drawSpike(i * Math.PI * 0.5 + Math.PI * 0.25, 42, 4.5, 0.85);
+  const fgCore = fctx.createRadialGradient(0, 0, 1, 0, 0, 24);
+  fgCore.addColorStop(0, 'rgba(255,255,255,1)');
+  fgCore.addColorStop(0.45, 'rgba(255,242,190,0.82)');
+  fgCore.addColorStop(1, 'rgba(255,190,90,0)');
+  fctx.fillStyle = fgCore;
+  fctx.beginPath();
+  fctx.arc(0, 0, 24, 0, Math.PI * 2);
+  fctx.fill();
+  fctx.restore();
+
+  // Deterministic organic arterial splatter burst (central core + 18 directional droplets/streaks)
+  const spc = makeCanvas(128, 128);
+  const spctx = spc.getContext('2d');
+  const sRng = seededRand(8921);
+  spctx.fillStyle = 'rgba(255,255,255,0.96)';
+  spctx.beginPath();
+  spctx.arc(64, 64, 17, 0, Math.PI * 2);
+  spctx.fill();
+  for (let i = 0; i < 18; i++) {
+    const a = (i / 18) * Math.PI * 2 + (sRng() - 0.5) * 0.28;
+    const dist = 16 + sRng() * 38;
+    const r = 2.6 + sRng() * 6.2;
+    const dx = 64 + Math.cos(a) * dist;
+    const dy = 64 + Math.sin(a) * dist;
+    spctx.save();
+    spctx.translate(dx, dy);
+    spctx.rotate(a);
+    spctx.globalAlpha = 0.72 + sRng() * 0.28;
+    spctx.beginPath();
+    spctx.ellipse(0, 0, r * (1.2 + sRng() * 0.9), r * 0.65, 0, 0, Math.PI * 2);
+    spctx.fill();
+    spctx.restore();
+  }
+  spctx.globalAlpha = 0.9;
+  for (let i = 0; i < 7; i++) {
+    const a = sRng() * Math.PI * 2;
+    const len = 24 + sRng() * 34;
+    spctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    spctx.lineWidth = 2.2 + sRng() * 3.0;
+    spctx.lineCap = 'round';
+    spctx.beginPath();
+    spctx.moveTo(64 + Math.cos(a) * 8, 64 + Math.sin(a) * 8);
+    spctx.lineTo(64 + Math.cos(a) * len, 64 + Math.sin(a) * len);
+    spctx.stroke();
+  }
+
   return {
     glow: finalizeTexture(gc, { wrap: THREE.ClampToEdgeWrapping }),
     smoke: finalizeTexture(sc, { wrap: THREE.ClampToEdgeWrapping }),
     lightCone: finalizeTexture(lc, { wrap: THREE.ClampToEdgeWrapping }),
+    starFlash: finalizeTexture(fc, { wrap: THREE.ClampToEdgeWrapping }),
+    splatter: finalizeTexture(spc, { wrap: THREE.ClampToEdgeWrapping }),
   };
 }

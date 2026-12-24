@@ -29,6 +29,7 @@ export function instantiateRiggedChar(gltf, { bodyTint = 0x8ea4be, visorColor = 
   model.rotation.y = yawFix;
 
   const bones = {};
+  const bodyMats = [];
   model.traverse((obj) => {
     if (obj.isBone || (obj.name && obj.name.includes('mixamorig'))) {
       const short = obj.name.replace(/^mixamorig:?/, '');
@@ -51,8 +52,26 @@ export function instantiateRiggedChar(gltf, { bodyTint = 0x8ea4be, visorColor = 
       if (m.color) m.color.multiply(new THREE.Color(bodyTint));
       m.envMapIntensity = 0.55;
       obj.material = m;
+      if (m.emissive) bodyMats.push(m);
     }
   });
+
+  let wasFlashing = false;
+  function setHitFlash(amount, colorHex = 0xff2244) {
+    if (amount > 0.01) {
+      wasFlashing = true;
+      for (let i = 0; i < bodyMats.length; i++) {
+        bodyMats[i].emissive.setHex(colorHex);
+        bodyMats[i].emissiveIntensity = amount * 1.35;
+      }
+    } else if (wasFlashing) {
+      wasFlashing = false;
+      for (let i = 0; i < bodyMats.length; i++) {
+        bodyMats[i].emissive.setHex(0x000000);
+        bodyMats[i].emissiveIntensity = 0;
+      }
+    }
+  }
 
   root.add(model);
 
@@ -84,7 +103,7 @@ export function instantiateRiggedChar(gltf, { bodyTint = 0x8ea4be, visorColor = 
     currentAnim = key;
   }
 
-  return { root, model, bones, mixer, setAnim };
+  return { root, model, bones, mixer, setAnim, setHitFlash };
 }
 
 /**
@@ -107,24 +126,56 @@ export function applyCombatBonePose(bones, state) {
     meleeStep = 0,
     airborne = 0,
     flinch = 0,
+    hitVariant = 0, // 0: headshot whiplash, 1: gut-fold, 2: left shoulder spin, 3: right shoulder spin
+    deathStyle = 'crumple_fwd', // 'crumple_fwd' | 'back_launch' | 'spin_fall'
     npcGesture = 'none', // 'chat' | 'call' | 'cower'
     gestureTime = 0,
     collapseProgress = 0, // 0..1 smooth knee-buckle collapse
     dodgePhase = 0, // 0..1 crisp tactical dash-roll pose
   } = state;
 
-  // 0. Smooth Buckling-Knee Collapse (replaces stiff cardboard fall!)
+  // 0. Multi-Style Cinematic Death Collapse
   if (collapseProgress > 0.01) {
     const t = Math.min(1, collapseProgress);
     const e = t * t * (3 - 2 * t);
-    if (bones.Spine1) bones.Spine1.rotation.x -= 0.45 * e;
-    if (bones.Spine2) bones.Spine2.rotation.x -= 0.35 * e;
-    if (bones.LeftUpLeg) bones.LeftUpLeg.rotation.x -= 0.55 * e;
-    if (bones.LeftLeg) bones.LeftLeg.rotation.x += 0.95 * e;
-    if (bones.RightUpLeg) bones.RightUpLeg.rotation.x -= 0.38 * e;
-    if (bones.RightLeg) bones.RightLeg.rotation.x += 0.72 * e;
-    if (bones.RightArm) bones.RightArm.rotation.z -= 0.65 * e;
-    if (bones.LeftArm) bones.LeftArm.rotation.z += 0.65 * e;
+    if (deathStyle === 'back_launch') {
+      // Heavy knockback / shotgun / finisher: chest arches backward, arms fling wide, legs kick up
+      if (bones.Spine1) bones.Spine1.rotation.x -= 0.62 * e;
+      if (bones.Spine2) bones.Spine2.rotation.x -= 0.45 * e;
+      if (bones.Head) bones.Head.rotation.x -= 0.55 * e;
+      if (bones.RightArm) { bones.RightArm.rotation.z -= 0.95 * e; bones.RightArm.rotation.x -= 0.8 * e; }
+      if (bones.LeftArm) { bones.LeftArm.rotation.z += 0.95 * e; bones.LeftArm.rotation.x -= 0.72 * e; }
+      if (bones.LeftUpLeg) bones.LeftUpLeg.rotation.x -= 0.42 * e;
+      if (bones.LeftLeg) bones.LeftLeg.rotation.x += 0.35 * e;
+      if (bones.RightUpLeg) bones.RightUpLeg.rotation.x += 0.18 * e;
+      if (bones.RightLeg) bones.RightLeg.rotation.x += 0.52 * e;
+    } else if (deathStyle === 'spin_fall') {
+      // Crit headshot / spinning knock: dramatic torso twist + asymmetric knee buckle
+      if (bones.Spine1) { bones.Spine1.rotation.y += 0.55 * e; bones.Spine1.rotation.x -= 0.32 * e; }
+      if (bones.Spine2) { bones.Spine2.rotation.y += 0.45 * e; bones.Spine2.rotation.z += 0.28 * e; }
+      if (bones.Head) { bones.Head.rotation.y += 0.5 * e; bones.Head.rotation.x -= 0.45 * e; }
+      if (bones.LeftUpLeg) bones.LeftUpLeg.rotation.x -= 0.62 * e;
+      if (bones.LeftLeg) bones.LeftLeg.rotation.x += 1.08 * e;
+      if (bones.RightUpLeg) bones.RightUpLeg.rotation.x -= 0.22 * e;
+      if (bones.RightLeg) bones.RightLeg.rotation.x += 0.48 * e;
+      if (bones.RightArm) bones.RightArm.rotation.z -= 0.85 * e;
+      if (bones.LeftArm) bones.LeftArm.rotation.z += 0.52 * e;
+    } else {
+      // 'crumple_fwd': 2-stage knee fold (0..0.5) followed by upper-body slump (0.5..1.0)
+      const legStage = Math.min(1, t / 0.5);
+      const legE = legStage * legStage * (3 - 2 * legStage);
+      const torsoStage = Math.max(0, (t - 0.32) / 0.68);
+      const torsoE = torsoStage * torsoStage * (3 - 2 * torsoStage);
+      if (bones.LeftUpLeg) bones.LeftUpLeg.rotation.x -= 0.68 * legE;
+      if (bones.LeftLeg) bones.LeftLeg.rotation.x += 1.15 * legE;
+      if (bones.RightUpLeg) bones.RightUpLeg.rotation.x -= 0.48 * legE;
+      if (bones.RightLeg) bones.RightLeg.rotation.x += 0.88 * legE;
+      if (bones.Spine1) bones.Spine1.rotation.x += 0.48 * torsoE;
+      if (bones.Spine2) bones.Spine2.rotation.x += 0.38 * torsoE;
+      if (bones.Head) bones.Head.rotation.x += 0.42 * torsoE;
+      if (bones.RightArm) bones.RightArm.rotation.z -= 0.58 * torsoE;
+      if (bones.LeftArm) bones.LeftArm.rotation.z += 0.58 * torsoE;
+    }
     return;
   }
 
@@ -229,31 +280,57 @@ export function applyCombatBonePose(bones, state) {
     }
   }
 
-  // 3. Fluid 3-Hit Martial Arts Combo (Jab -> Overhand Cross -> High Roundhouse Kick)
+  // 3. Fluid 4-Phase 3-Hit Martial Arts Combo (coil -> snap strike -> impact hold -> guard recovery)
   if (meleePhase > 0.01) {
-    // Fast snap-in (0..0.35), hold impact (0.35..0.55), smooth recovery (0.55..1.0)
-    const swing = meleePhase < 0.35
-      ? Math.sin((meleePhase / 0.35) * Math.PI * 0.5)
-      : Math.cos(((meleePhase - 0.35) / 0.65) * Math.PI * 0.5);
+    let coil = 0;
+    let swing = 0;
+    if (meleePhase < 0.12) {
+      coil = Math.sin((meleePhase / 0.12) * Math.PI * 0.5);
+    } else if (meleePhase < 0.38) {
+      const k = (meleePhase - 0.12) / 0.26;
+      coil = 1 - k;
+      swing = 1 - Math.pow(1 - k, 3);
+    } else if (meleePhase < 0.54) {
+      swing = 1.0;
+    } else {
+      const k = (meleePhase - 0.54) / 0.46;
+      swing = Math.cos(k * Math.PI * 0.5);
+    }
 
     if (meleeStep === 0) {
-      if (bones.Spine1) bones.Spine1.rotation.y -= swing * 0.45;
-      if (bones.Spine2) { bones.Spine2.rotation.y -= swing * 0.65; bones.Spine2.rotation.x += swing * 0.18; }
-      if (bones.RightArm) { bones.RightArm.rotation.x = THREE.MathUtils.lerp(bones.RightArm.rotation.x, -1.55, swing); bones.RightArm.rotation.z += swing * 0.25; }
-      if (bones.RightForeArm) bones.RightForeArm.rotation.x = THREE.MathUtils.lerp(bones.RightForeArm.rotation.x, -0.15, swing);
-      if (bones.LeftArm) bones.LeftArm.rotation.x = THREE.MathUtils.lerp(bones.LeftArm.rotation.x, -0.75, swing);
+      // Step 0: Snap Jab with shoulder coil
+      if (bones.Spine1) bones.Spine1.rotation.y += coil * 0.26 - swing * 0.48;
+      if (bones.Spine2) { bones.Spine2.rotation.y += coil * 0.34 - swing * 0.72; bones.Spine2.rotation.x += swing * 0.2; }
+      if (bones.RightArm) {
+        bones.RightArm.rotation.x = THREE.MathUtils.lerp(bones.RightArm.rotation.x, -1.62 + coil * 0.42, Math.max(coil, swing));
+        bones.RightArm.rotation.z += swing * 0.28 - coil * 0.18;
+      }
+      if (bones.RightForeArm) bones.RightForeArm.rotation.x = THREE.MathUtils.lerp(bones.RightForeArm.rotation.x, -0.1 - coil * 0.85, Math.max(coil, swing));
+      if (bones.LeftArm) bones.LeftArm.rotation.x = THREE.MathUtils.lerp(bones.LeftArm.rotation.x, -0.82, swing);
     } else if (meleeStep === 1) {
-      if (bones.Spine1) bones.Spine1.rotation.y += swing * 0.5;
-      if (bones.Spine2) { bones.Spine2.rotation.y += swing * 0.78; bones.Spine2.rotation.x += swing * 0.22; }
-      if (bones.LeftArm) { bones.LeftArm.rotation.x = THREE.MathUtils.lerp(bones.LeftArm.rotation.x, -1.58, swing); bones.LeftArm.rotation.z -= swing * 0.3; }
-      if (bones.LeftForeArm) bones.LeftForeArm.rotation.x = THREE.MathUtils.lerp(bones.LeftForeArm.rotation.x, -0.2, swing);
-      if (bones.RightArm) bones.RightArm.rotation.x = THREE.MathUtils.lerp(bones.RightArm.rotation.x, -0.6, swing);
+      // Step 1: Spinning Overhand Cross / Elbow whip
+      if (bones.Spine1) bones.Spine1.rotation.y -= coil * 0.32 - swing * 0.58;
+      if (bones.Spine2) { bones.Spine2.rotation.y -= coil * 0.42 - swing * 0.88; bones.Spine2.rotation.x += swing * 0.25; }
+      if (bones.LeftArm) {
+        bones.LeftArm.rotation.x = THREE.MathUtils.lerp(bones.LeftArm.rotation.x, -1.64 + coil * 0.48, Math.max(coil, swing));
+        bones.LeftArm.rotation.z -= swing * 0.34 - coil * 0.22;
+      }
+      if (bones.LeftForeArm) bones.LeftForeArm.rotation.x = THREE.MathUtils.lerp(bones.LeftForeArm.rotation.x, -0.16 - coil * 0.78, Math.max(coil, swing));
+      if (bones.RightArm) bones.RightArm.rotation.x = THREE.MathUtils.lerp(bones.RightArm.rotation.x, -0.62, swing);
     } else {
-      if (bones.Spine1) { bones.Spine1.rotation.x -= swing * 0.4; bones.Spine1.rotation.y -= swing * 0.45; }
-      if (bones.RightUpLeg) { bones.RightUpLeg.rotation.x = THREE.MathUtils.lerp(bones.RightUpLeg.rotation.x, -1.55, swing); bones.RightUpLeg.rotation.z -= swing * 0.35; }
-      if (bones.RightLeg) bones.RightLeg.rotation.x = THREE.MathUtils.lerp(bones.RightLeg.rotation.x, 0.18, swing);
-      if (bones.LeftArm) bones.LeftArm.rotation.x -= swing * 0.85;
-      if (bones.RightArm) bones.RightArm.rotation.z -= swing * 0.65;
+      // Step 2: High Dragon Roundhouse Kick with chamber + torso lean-back
+      const chamber = meleePhase < 0.24 ? Math.sin((meleePhase / 0.24) * Math.PI) : 0;
+      if (bones.Spine1) { bones.Spine1.rotation.x -= swing * 0.48; bones.Spine1.rotation.y += coil * 0.35 - swing * 0.62; }
+      if (bones.Spine2) { bones.Spine2.rotation.z -= swing * 0.22; bones.Spine2.rotation.y -= swing * 0.38; }
+      if (bones.RightUpLeg) {
+        bones.RightUpLeg.rotation.x = THREE.MathUtils.lerp(bones.RightUpLeg.rotation.x, -1.68, swing);
+        bones.RightUpLeg.rotation.z -= swing * 0.42;
+      }
+      if (bones.RightLeg) {
+        bones.RightLeg.rotation.x = THREE.MathUtils.lerp(bones.RightLeg.rotation.x, chamber * 1.15 + 0.12, Math.max(chamber, swing));
+      }
+      if (bones.LeftArm) bones.LeftArm.rotation.x -= swing * 0.92;
+      if (bones.RightArm) bones.RightArm.rotation.z -= swing * 0.78;
     }
   }
 
@@ -289,10 +366,38 @@ export function applyCombatBonePose(bones, state) {
     if (bones.LeftForeArm) bones.LeftForeArm.rotation.x = -1.45;
   }
 
-  // 6. Hit Flinch Impulse
+  // 6. Whole-Body Directional Hit Reaction (4 distinct variants!)
   if (flinch > 0.01) {
-    if (bones.Spine2) bones.Spine2.rotation.x -= flinch * 0.48;
-    if (bones.Head) bones.Head.rotation.x -= flinch * 0.34;
+    const f = Math.sin(Math.min(1, flinch) * Math.PI * 0.82) * Math.min(1.35, flinch);
+    if (hitVariant === 0) {
+      // Variant 0: Headshot Whiplash — head & chest snap back, arms jerk wide, knees dip
+      if (bones.Head) { bones.Head.rotation.x -= f * 0.92; bones.Head.rotation.y += f * 0.58; }
+      if (bones.Spine2) bones.Spine2.rotation.x -= f * 0.65;
+      if (bones.Spine1) bones.Spine1.rotation.x -= f * 0.25;
+      if (bones.RightArm) bones.RightArm.rotation.z -= f * 0.52;
+      if (bones.LeftArm) bones.LeftArm.rotation.z += f * 0.52;
+      if (bones.LeftUpLeg) bones.LeftUpLeg.rotation.x -= f * 0.22;
+      if (bones.LeftLeg) bones.LeftLeg.rotation.x += f * 0.36;
+    } else if (hitVariant === 1) {
+      // Variant 1: Gut-Fold Double-Over — torso folds forward, head & arms clutch inward
+      if (bones.Spine1) bones.Spine1.rotation.x += f * 0.68;
+      if (bones.Spine2) bones.Spine2.rotation.x += f * 0.52;
+      if (bones.Head) bones.Head.rotation.x += f * 0.34;
+      if (bones.RightArm) { bones.RightArm.rotation.x -= f * 0.65; bones.RightArm.rotation.z += f * 0.24; }
+      if (bones.LeftArm) { bones.LeftArm.rotation.x -= f * 0.65; bones.LeftArm.rotation.z -= f * 0.24; }
+      if (bones.LeftUpLeg) bones.LeftUpLeg.rotation.x -= f * 0.32;
+      if (bones.LeftLeg) bones.LeftLeg.rotation.x += f * 0.52;
+      if (bones.RightUpLeg) bones.RightUpLeg.rotation.x -= f * 0.28;
+      if (bones.RightLeg) bones.RightLeg.rotation.x += f * 0.44;
+    } else {
+      // Variant 2 / 3: Directional Shoulder Spin-Stagger
+      const s = hitVariant === 2 ? 1 : -1;
+      if (bones.Spine1) { bones.Spine1.rotation.y += s * 0.42 * f; bones.Spine1.rotation.z += s * 0.14 * f; }
+      if (bones.Spine2) { bones.Spine2.rotation.y += s * 0.4 * f; bones.Spine2.rotation.z += s * 0.12 * f; bones.Spine2.rotation.x -= 0.28 * f; }
+      if (bones.Head) { bones.Head.rotation.y -= s * 0.35 * f; bones.Head.rotation.x -= 0.24 * f; }
+      if (s > 0 && bones.LeftArm) bones.LeftArm.rotation.x -= f * 0.72;
+      if (s < 0 && bones.RightArm) bones.RightArm.rotation.x -= f * 0.72;
+    }
   }
 }
 
@@ -371,6 +476,9 @@ export function createPlayer(scene, assets, physics, startX = -4.5, startZ = 22)
     meleeDuration: 0.34,
     meleeStep: 0,
     meleeComboReset: 0,
+    lungeVx: 0,
+    lungeVz: 0,
+    lungeTimer: 0,
     hitFlinch: 0,
     airborneBlend: 0,
 
@@ -417,10 +525,14 @@ export function createPlayer(scene, assets, physics, startX = -4.5, startZ = 22)
     },
     triggerMelee() {
       if (this.meleeTimer > 0.08) return false;
-      this.meleeDuration = this.meleeStep === 2 ? 0.4 : 0.32;
+      this.meleeDuration = this.meleeStep === 2 ? 0.42 : 0.32;
       this.meleeTimer = this.meleeDuration;
       this.meleeComboReset = 1.25;
       const stepUsed = this.meleeStep;
+      if (stepUsed === 2 && this.onGround) {
+        this.vy = 3.2;
+        this.onGround = false;
+      }
       this.meleeStep = (this.meleeStep + 1) % 3;
       return { step: stepUsed };
     },
@@ -541,9 +653,15 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
     player.setAnim('Idle', 1.0);
   }
 
-  if (player.meleeTimer > player.meleeDuration * 0.45) {
-    player.vx += Math.sin(player.heading) * 6.5 * dt * 10;
-    player.vz += Math.cos(player.heading) * 6.5 * dt * 10;
+  if (player.lungeTimer > 0) {
+    player.lungeTimer = Math.max(0, player.lungeTimer - dt);
+    player.vx = player.lungeVx;
+    player.vz = player.lungeVz;
+    player.lungeVx *= Math.exp(-8 * dt);
+    player.lungeVz *= Math.exp(-8 * dt);
+  } else if (player.meleeTimer > player.meleeDuration * 0.62) {
+    player.vx += Math.sin(player.heading) * 1.4;
+    player.vz += Math.cos(player.heading) * 1.4;
   }
 
   if (isAimingNow && player.dodgeTimer <= 0) {
@@ -607,6 +725,7 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
     meleeStep: activeStep,
     airborne: player.airborneBlend,
     flinch: player.hitFlinch,
+    hitVariant: 1,
     dodgePhase,
   });
 
@@ -625,6 +744,8 @@ export function updatePlayerOnFoot(player, moveX, moveZ, sprint, jump, dt, camYa
 
     if (reloadPhase > 0.01) {
       player.weaponAnchor.rotation.set(0.35, -0.55, 0.45);
+    } else if (meleePhase > 0.05) {
+      player.weaponAnchor.rotation.set(0.15, 0, 0);
     } else if (aimWorldPoint && player.aimBlend > 0.35) {
       player.weaponAnchor.lookAt(aimWorldPoint);
       player.weaponAnchor.rotateX(-player.recoil * 0.24);
@@ -687,6 +808,7 @@ export function createPedestrians(scene, assets, city, count = 14) {
       bones: char.bones,
       mixer: char.mixer,
       setAnim: char.setAnim,
+      setHitFlash: char.setHitFlash,
       role,
       name: role === 'vendor' ? '야시장 노점상' : role === 'triad' ? '구룡 갱단원' : '신충칭 시민',
       x: pos.x, z: pos.z,
@@ -702,7 +824,14 @@ export function createPedestrians(scene, assets, city, count = 14) {
       speechTimer: role === 'vendor' ? 5 : 0,
       reportedPolice: false,
       attackCooldown: 0,
+      comboStep: 0,
       hitFlinch: 0,
+      hitFlash: 0,
+      hitVariant: 0,
+      deathStyle: 'crumple_fwd',
+      knockVx: 0,
+      knockVz: 0,
+      staggerTimer: 0,
       collapseAnim: 0,
       fleeTimer: 0,
       turnTimer: 3 + Math.random() * 6,
@@ -730,6 +859,7 @@ export function spawnFleeingPed(scene, assets, x, z, awayX, awayZ, tough = false
     bones: char.bones,
     mixer: char.mixer,
     setAnim: char.setAnim,
+    setHitFlash: char.setHitFlash,
     role: tough ? 'triad' : 'citizen',
     name: tough ? '분노한 차주' : '도망치는 운전자',
     x, z,
@@ -741,7 +871,9 @@ export function spawnFleeingPed(scene, assets, x, z, awayX, awayZ, tough = false
     speechTimer: 3.5,
     reportedPolice: false,
     attackCooldown: 1.0,
-    hitFlinch: 0, collapseAnim: 0,
+    comboStep: 0,
+    hitFlinch: 0, hitFlash: 0, hitVariant: 0, deathStyle: 'crumple_fwd',
+    knockVx: 0, knockVz: 0, staggerTimer: 0, collapseAnim: 0,
     fleeTimer: 8.5, turnTimer: 5,
     hitCooldown: 1.0, knockedTimer: 0, temporary: true,
   };
@@ -786,16 +918,22 @@ export function panicNearbyPedestrians(peds, ox, oz, radius = 30, suppressWitnes
   }
 }
 
-export function damagePedestrian(ped, dmg, knockX, knockZ, effects) {
+export function damagePedestrian(ped, dmg, knockX, knockZ, effects, opts = {}) {
   if (!ped || ped.knockedTimer > 0) return false;
+  const { isCrit = false, isHeavy = false } = opts || {};
   ped.hp -= dmg;
-  ped.hitFlinch = 1.0;
+  ped.hitFlash = 1.0;
+  ped.hitFlinch = isCrit || isHeavy ? 1.25 : 1.0;
+  ped.hitVariant = isCrit ? 0 : isHeavy ? 1 : (2 + Math.floor(Math.random() * 2));
+  ped.staggerTimer = isHeavy ? 0.48 : 0.25;
   ped.chatPartner = null;
-  ped.x += knockX * 0.45;
-  ped.z += knockZ * 0.45;
   const len = Math.hypot(knockX, knockZ) || 1;
-  ped.dirX = knockX / len;
-  ped.dirZ = knockZ / len;
+  const nx = knockX / len;
+  const nz = knockZ / len;
+  ped.knockVx = nx * (isHeavy ? 10.5 : 4.8);
+  ped.knockVz = nz * (isHeavy ? 10.5 : 4.8);
+  ped.dirX = nx;
+  ped.dirZ = nz;
   if (ped.role === 'triad') {
     ped.state = 'fight';
     ped.speechText = '이 자식이!!';
@@ -806,12 +944,13 @@ export function damagePedestrian(ped, dmg, knockX, knockZ, effects) {
     ped.speechText = '악! 살려줘!';
     ped.speechTimer = 2.4;
   }
-  if (effects) effects.spawnHitImpact(ped.x, SIDEWALK_HEIGHT + 1.1, ped.z, true);
+  if (effects) effects.spawnHitImpact(ped.x, SIDEWALK_HEIGHT + 1.15, ped.z, true, { isCrit, isHeavy, dirX: nx, dirZ: nz });
   if (ped.hp <= 0) {
     ped.knockedTimer = 8.0;
     ped.collapseAnim = 0.01;
     ped.hitCooldown = 8.5;
     ped.speechTimer = 0;
+    ped.deathStyle = isHeavy ? 'back_launch' : isCrit ? 'spin_fall' : 'crumple_fwd';
     if (effects) effects.spawnPickup('cash', ped.x, SIDEWALK_HEIGHT, ped.z, ped.role === 'triad' ? 220 : 90 + Math.floor(Math.random() * 80));
     return true;
   }
@@ -899,22 +1038,55 @@ export function updatePedestrians(peds, dt, time, player, vehicles, city, scene,
   for (let i = peds.length - 1; i >= 0; i--) {
     const p = peds[i];
     if (p.hitCooldown > 0) p.hitCooldown -= dt;
-    if (p.hitFlinch > 0) p.hitFlinch = Math.max(0, p.hitFlinch - dt * 5);
+    if (p.hitFlinch > 0) p.hitFlinch = Math.max(0, p.hitFlinch - dt * 4.5);
+    if (p.staggerTimer > 0) p.staggerTimer = Math.max(0, p.staggerTimer - dt);
+    if (p.hitFlash > 0) {
+      p.hitFlash = Math.max(0, p.hitFlash - dt * 9.5);
+      if (p.setHitFlash) p.setHitFlash(p.hitFlash, p.hitVariant === 0 ? 0xffb703 : 0xff2244);
+    }
     if (p.speechTimer > 0) p.speechTimer -= dt;
     if (p.attackCooldown > 0) p.attackCooldown -= dt;
 
-    // Smooth buckling-knee collapse when knocked down
+    // Smooth knockback integration + friction (alive and first 0.45s of death)
+    const hasKnock = Math.hypot(p.knockVx || 0, p.knockVz || 0) > 0.08;
+    if (hasKnock && (p.knockedTimer <= 0 || p.collapseAnim < 0.88)) {
+      p.x += p.knockVx * dt;
+      p.z += p.knockVz * dt;
+      const damp = Math.exp(-10 * dt);
+      p.knockVx *= damp;
+      p.knockVz *= damp;
+      for (const b of city.colliders) {
+        if (p.x > b.minX - 0.5 && p.x < b.maxX + 0.5 && p.z > b.minZ - 0.5 && p.z < b.maxZ + 0.5) {
+          p.x -= p.knockVx * dt * 1.4;
+          p.z -= p.knockVz * dt * 1.4;
+          p.knockVx = 0; p.knockVz = 0;
+          break;
+        }
+      }
+    }
+
+    // Multi-style cinematic collapse when knocked down
     if (p.knockedTimer > 0) {
       p.knockedTimer -= dt;
-      p.collapseAnim = Math.min(1, p.collapseAnim + dt * 2.5);
-      p.mesh.rotation.x = p.collapseAnim * Math.PI * 0.48;
-      p.mesh.position.y = THREE.MathUtils.lerp(SIDEWALK_HEIGHT, 0.26, p.collapseAnim);
-      applyCombatBonePose(p.bones, { collapseProgress: p.collapseAnim });
+      p.collapseAnim = Math.min(1, p.collapseAnim + dt * 2.9);
+      const ease = p.collapseAnim * p.collapseAnim;
+      if (p.deathStyle === 'back_launch') {
+        p.mesh.rotation.x = -ease * Math.PI * 0.47;
+      } else if (p.deathStyle === 'spin_fall') {
+        p.mesh.rotation.x = -ease * Math.PI * 0.44;
+        p.mesh.rotation.y += dt * (1 - p.collapseAnim) * 4.5;
+      } else {
+        p.mesh.rotation.x = ease * Math.PI * 0.48;
+      }
+      p.mesh.position.set(p.x, THREE.MathUtils.lerp(SIDEWALK_HEIGHT, 0.26, ease), p.z);
+      applyCombatBonePose(p.bones, { collapseProgress: p.collapseAnim, deathStyle: p.deathStyle });
       if (p.knockedTimer <= 0) {
+        if (p.setHitFlash) p.setHitFlash(0);
         if (p.temporary) { scene.remove(p.mesh); peds.splice(i, 1); continue; }
         const spot = pickSidewalkSpotAround(px, pz, 28, 72);
         p.x = spot.x; p.z = spot.z;
         p.hp = p.maxHp; p.collapseAnim = 0; p.reportedPolice = false;
+        p.hitFlash = 0; p.knockVx = 0; p.knockVz = 0; p.staggerTimer = 0;
         p.state = p.role === 'vendor' ? 'vendor' : 'walk';
         p.mesh.rotation.x = 0; p.mesh.position.y = SIDEWALK_HEIGHT;
       }
@@ -942,16 +1114,19 @@ export function updatePedestrians(peds, dt, time, player, vehicles, city, scene,
       const dx = px - p.x, dz = pz - p.z;
       const d = Math.hypot(dx, dz) || 1;
       p.dirX = dx / d; p.dirZ = dz / d;
-      if (d > 2.2 && !player.vehicle) {
+      if (p.staggerTimer > 0) {
+        p.setAnim('idle', 1.0);
+      } else if (d > 2.2 && !player.vehicle) {
         moveSpd = 5.4;
         p.setAnim('run', 1.05);
       } else {
         p.setAnim('idle', 1.0);
         if (!player.vehicle && d <= 2.4 && p.attackCooldown <= 0) {
           p.attackCooldown = 1.25;
-          if (audio) audio.playMelee(true);
-          if (effects) effects.spawnSparks(px, player.y + 1.1, pz, 5);
-          if (onPlayerHit) onPlayerHit(11);
+          p.comboStep = ((p.comboStep || 0) + 1) % 3;
+          if (audio) audio.playMelee(true, p.comboStep === 2);
+          if (effects) effects.spawnSparks(px, player.y + 1.1, pz, 6);
+          if (onPlayerHit) onPlayerHit(p.comboStep === 2 ? 14 : 10);
         }
       }
     } else if (p.state === 'call_police') {
@@ -973,7 +1148,7 @@ export function updatePedestrians(peds, dt, time, player, vehicles, city, scene,
       if (p.stateTimer <= 0) { p.state = 'flee'; p.fleeTimer = 5.0; }
     } else if (p.state === 'flee' || p.fleeTimer > 0) {
       p.fleeTimer -= dt;
-      moveSpd = 6.6;
+      moveSpd = p.staggerTimer > 0 ? 1.5 : 6.6;
       p.setAnim('run', 1.15);
       if (p.fleeTimer <= 0) {
         if (p.temporary) { scene.remove(p.mesh); peds.splice(i, 1); continue; }
@@ -1037,7 +1212,12 @@ export function updatePedestrians(peds, dt, time, player, vehicles, city, scene,
         const dz = p.z - v.z;
         const dSq = dx * dx + dz * dz;
         if (dSq < (v.radius + 0.6) ** 2 && Math.abs(v.speed) > 4.5) {
+          const vd = Math.sqrt(dSq) || 1;
           p.knockedTimer = 6.0; p.collapseAnim = 0.01; p.hitCooldown = 6.5;
+          p.deathStyle = 'back_launch';
+          p.knockVx = (dx / vd) * Math.min(14, Math.abs(v.speed) * 0.65);
+          p.knockVz = (dz / vd) * Math.min(14, Math.abs(v.speed) * 0.65);
+          p.hitFlash = 1.0;
           if (onPedHit && v.driverType === 'player') onPedHit(p, v);
           break;
         } else if (dSq < 64 && Math.abs(v.speed) > 16 && p.state !== 'flee') {
@@ -1052,10 +1232,11 @@ export function updatePedestrians(peds, dt, time, player, vehicles, city, scene,
       p.mixer.update(dt);
       applyCombatBonePose(p.bones, {
         flinch: p.hitFlinch,
+        hitVariant: p.hitVariant || 0,
         npcGesture: gesture,
         gestureTime: time + i * 1.3,
         meleePhase: p.state === 'fight' && p.attackCooldown > 0.9 ? (1.25 - p.attackCooldown) / 0.35 : 0,
-        meleeStep: 0,
+        meleeStep: p.comboStep || 0,
       });
     }
     p.mesh.position.set(p.x, SIDEWALK_HEIGHT, p.z);
